@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="124" height="20" role="img" aria-label="License: BLNC-1.0">
+  <title>License: BLNC-1.0</title>
+  <rect width="124" height="20" rx="4" fill="#245878"/>
+  <path fill="#414b55" d="M4 0H53V20H4Q0 20 0 16V4Q0 0 4 0Z"/>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana, DejaVu Sans, sans-serif" font-size="11">
+    <text x="26.5" y="14">license</text>
+    <text x="88.5" y="14">BLNC-1.0</text>
+  </g>
+</svg>

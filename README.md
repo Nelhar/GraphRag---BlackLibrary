@@ -1,6 +1,14 @@
 # Black Library · GraphRAG
 
-**Версия [0.2.1](VERSION)** · [GPL v3](LICENSE) · [Аудит](AUDIT.md) · [Изменения](CHANGELOG.md)
+**Версия [0.2.1](VERSION)** · [![License BLNC-1.0](docs/blnc.svg)](LICENSE) · [Аудит](AUDIT.md) · [Изменения](CHANGELOG.md)
+
+**[Условия использования · License](LICENSE)**
+
+Перед первым некоммерческим запуском, включая тесты и форки, один раз отправьте на [edandarkheart@gmail.com](mailto:edandarkheart@gmail.com) имя, псевдоним или название организации, версию или обозначение форка и краткую цель. Ждать ответа не нужно. Некоммерческие форки без запуска можно создавать и дорабатывать без уведомления. Распространяйте их бесплатно с исходниками и этой лицензией. Коммерческое использование, включая внутренние пилоты компаний, требует предварительного письменного соглашения.
+
+Before the first noncommercial run, including tests and Forks, email [edandarkheart@gmail.com](mailto:edandarkheart@gmail.com) once with your name, pseudonym or organization, version or Fork identifier and brief purpose. No reply is required. Noncommercial forking and editing without execution require no notice. Share Forks free of charge with source and this license. Commercial use, including internal company pilots, requires a prior written agreement.
+
+Ранее предоставленные права по [GPLv3](https://github.com/Nelhar/GraphRag---BlackLibrary/blob/ad0caa06da41c80f94846a08fb9377d5cae6c4cb/LICENSE) сохраняются. Prior GPLv3 grants remain in effect. The English license text controls where permitted by law.
 
 Локальный сервер инструментов MCP для поиска по текстам и графу знаний. Клиент передаёт текст, описания изображений, утверждения и структурированные связи. Сервер возвращает фрагменты, идентификаторы и соседей графа. Ответ пользователю формирует подключённый клиент. Ollama в этом проекте вычисляет эмбеддинги.
 
