@@ -1,0 +1,12 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+COPY workers/requirements-enrich.txt .
+COPY constraints.txt .
+RUN pip install --no-cache-dir -c constraints.txt -r requirements-enrich.txt
+
+# Контекст сборки — корень репозитория (T3.1): общий код в common/.
+COPY common/ ./common/
+COPY workers/kafka_worker.py workers/worker_enrich.py ./
+
+CMD ["python", "worker_enrich.py"]

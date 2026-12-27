@@ -1,0 +1,20 @@
+# Профиль = кто ходит на MCP-сервер и что ему можно. Здесь только ИМЕНА
+# переменных с токенами — сами токены в .env (генерирует человек:
+# openssl rand -hex 32). Профиль, чья переменная не задана, выключен.
+#
+# scope:          read — только чтение; write — запись кроме удаления; admin — плюс kb_forget
+# approval:       client — подтверждает клиент (Claude Code с ask в settings.local.json);
+#                 elicit — сервер спрашивает человека через elicitation, не умеет клиент → queue;
+#                 queue  — запись ждёт scripts/approve.py
+# trust:          high — может ставить origin=human у утверждений; ниже — сервер ставит llm
+# share_personal: видит ли агент утверждения человека (Claim origin=human)
+#
+agents:
+  claude:      {token_env: GRAPHRAG_MCP_TOKEN,         scope: admin, approval: client, trust: high,   share_personal: true}
+  gemini:      {token_env: GRAPHRAG_TOKEN_GEMINI,      scope: write, approval: queue,  trust: medium, share_personal: true}
+  codex:       {token_env: GRAPHRAG_TOKEN_CODEX,       scope: write, approval: queue,  trust: medium, share_personal: true}
+  cc-litellm:  {token_env: GRAPHRAG_TOKEN_CC_LITELLM,  scope: write, approval: queue,  trust: medium, share_personal: true}
+  cc-deepseek: {token_env: GRAPHRAG_TOKEN_CC_DEEPSEEK, scope: write, approval: queue,  trust: medium, share_personal: false}
+  grok:        {token_env: GRAPHRAG_TOKEN_GROK,        scope: write, approval: queue,  trust: medium, share_personal: false}
+  local:       {token_env: GRAPHRAG_TOKEN_LOCAL,       scope: read,  approval: queue,  trust: low,    share_personal: true}
+  compass:     {token_env: GRAPHRAG_TOKEN_COMPASS,     scope: write, approval: client, trust: high,   share_personal: true}

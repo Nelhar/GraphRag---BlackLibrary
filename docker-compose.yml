@@ -1,0 +1,227 @@
+name: blacklibrary
+
+networks:
+  graphrag-mesh:
+    driver: bridge
+
+volumes:
+  kafka_data:
+  neo4j_data:
+  neo4j_logs:
+  clickhouse_data:
+  ollama_models:
+  sqlite_data:
+
+services:
+
+  # ---------- ШИНА СОБЫТИЙ ----------
+  kafka:
+    image: confluentinc/cp-kafka:7.7.1
+    restart: unless-stopped
+    networks: [graphrag-mesh]
+    ports:
+      - "127.0.0.1:9092:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: 'broker,controller'
+      KAFKA_CONTROLLER_QUORUM_VOTERS: '1@kafka:29093'
+      KAFKA_LISTENERS: 'PLAINTEXT://0.0.0.0:29092,CONTROLLER://0.0.0.0:29093,EXTERNAL://0.0.0.0:9092'
+      KAFKA_ADVERTISED_LISTENERS: 'PLAINTEXT://kafka:29092,EXTERNAL://localhost:9092'
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: 'CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT'
+      KAFKA_INTER_BROKER_LISTENER_NAME: 'PLAINTEXT'
+      KAFKA_CONTROLLER_LISTENER_NAMES: 'CONTROLLER'
+      # Обязательно для одноброкерной установки: по умолчанию RF=3
+      # и создание __consumer_offsets падает, воркеры не могут коммитить.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'
+      # Каталог логов совпадает с точкой монтирования тома — иначе данные
+      # живут внутри контейнера и исчезают при down.
+      KAFKA_LOG_DIRS: '/var/lib/kafka/data'
+      CLUSTER_ID: 'MkU3OEVBNTcwNTJENDM2Qk'
+      KAFKA_HEAP_OPTS: '-Xms256m -Xmx768m'
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+
+  # ---------- ГРАФ ----------
+  neo4j:
+    image: neo4j:5.26-community
+    restart: unless-stopped
+    networks: [graphrag-mesh]
+    ports:
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
+    environment:
+      NEO4J_AUTH: "neo4j/${NEO4J_PASSWORD:?set NEO4J_PASSWORD in .env}"
+      NEO4J_PLUGINS: '["apoc"]'
+      NEO4J_server_memory_heap_initial__size: '512m'
+      NEO4J_server_memory_heap_max__size: '1G'
+      NEO4J_server_memory_pagecache_size: '512m'
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:7474 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 18
+      start_period: 45s
+
+  # ---------- АНАЛИТИКА / ВЕКТОРЫ ----------
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.3
+    restart: unless-stopped
+    networks: [graphrag-mesh]
+    ports:
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9000:9000"
+    environment:
+      CLICKHOUSE_DB: graphrag
+      CLICKHOUSE_USER: graphrag
+      CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}"
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8123/ping >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  # ---------- ЭМБЕДДИНГИ ----------
+  ollama:
+    image: ollama/ollama:0.33.3   # не latest: новые GPU поддерживаются свежими версиями, но плавающий тег — это невоспроизводимость
+    restart: unless-stopped
+    networks: [graphrag-mesh]
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    environment:
+      OLLAMA_KEEP_ALIVE: '30m'
+      OLLAMA_MAX_LOADED_MODELS: '1'
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  # ---------- ВОРКЕР: ГРАФ ----------
+  worker-neo4j:
+    build: { context: ., dockerfile: workers/Dockerfile.neo4j }
+    restart: unless-stopped
+    networks: [graphrag-mesh]
+    depends_on:
+      kafka: { condition: service_healthy }
+      neo4j: { condition: service_healthy }
+      ollama: { condition: service_healthy }
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: "${NEO4J_PASSWORD}"
+      OLLAMA_URL: http://ollama:11434
+      EMBED_MODEL: "${EMBED_MODEL:-bge-m3}"
+      EMBED_DIM: "${EMBED_DIM:-1024}"
+      EMBED_MODEL_DIGEST: "${EMBED_MODEL_DIGEST:-}"
+      MAX_RETRIES: "3"
+      QUERY_CONCURRENCY: "${QUERY_CONCURRENCY:-4}"   # потоков ответчика запросов
+
+  # ---------- ВОРКЕР: ЧАНКИ ----------
+  worker-clickhouse:
+    build: { context: ., dockerfile: workers/Dockerfile.clickhouse }
+    restart: unless-stopped
+    networks: [graphrag-mesh]
+    depends_on:
+      kafka: { condition: service_healthy }
+      clickhouse: { condition: service_healthy }
+      ollama: { condition: service_healthy }
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_USER: graphrag
+      CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD}"
+      OLLAMA_URL: http://ollama:11434
+      EMBED_MODEL: "${EMBED_MODEL:-bge-m3}"
+      EMBED_DIM: "${EMBED_DIM:-1024}"
+      EMBED_MODEL_DIGEST: "${EMBED_MODEL_DIGEST:-}"
+      BATCH_SIZE: "64"
+      MAX_RETRIES: "3"
+      QUERY_CONCURRENCY: "${QUERY_CONCURRENCY:-4}"   # потоков ответчика запросов
+
+  # ---------- ВОРКЕР: ИНКРЕМЕНТАЛЬНОЕ ОБОГАЩЕНИЕ (T3.2) ----------
+  # NEXT и MENTIONS для новых чанков сразу после ingest; SIMILAR_TO/ABOUT/
+  # SUPPORTED_BY — по-прежнему scripts/enrich.sh apply (verify.sh подскажет).
+  worker-enrich:
+    build: { context: ., dockerfile: workers/Dockerfile.enrich }
+    restart: unless-stopped
+    networks: [graphrag-mesh]
+    depends_on:
+      kafka: { condition: service_healthy }
+      neo4j: { condition: service_healthy }
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: "${NEO4J_PASSWORD}"
+      PACKS_DIR: /packs
+      ENRICH_SPEC: /spec/graph_v2.yaml
+      MAX_RETRIES: "3"
+    volumes:
+      - ./packs:/packs:ro
+      - "${ENRICH_SPEC_FILE:-./scripts/data/graph_v2.yaml}:/spec/graph_v2.yaml:ro"
+
+  # ---------- MCP-СЕРВЕР + ОРКЕСТРАТОР ----------
+  mcp:
+    build: { context: ., dockerfile: mcp/Dockerfile }
+    restart: unless-stopped
+    networks: [graphrag-mesh]
+    ports:
+      - "127.0.0.1:8765:8765"
+    depends_on:
+      kafka: { condition: service_healthy }
+      neo4j: { condition: service_healthy }
+      clickhouse: { condition: service_healthy }
+      ollama: { condition: service_healthy }
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: "${NEO4J_PASSWORD}"
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_USER: graphrag
+      CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD}"
+      OLLAMA_URL: http://ollama:11434
+      EMBED_MODEL: "${EMBED_MODEL:-bge-m3}"
+      EMBED_DIM: "${EMBED_DIM:-1024}"
+      EMBED_MODEL_DIGEST: "${EMBED_MODEL_DIGEST:-}"
+      READ_MODE: "${READ_MODE:-auto}"
+      QUERY_TIMEOUT_MS: "${QUERY_TIMEOUT_MS:-8000}"
+      SQLITE_PATH: /data/l1.db
+      GRAPHRAG_MCP_TOKEN: "${GRAPHRAG_MCP_TOKEN:?set GRAPHRAG_MCP_TOKEN}"   # токен профиля claude (config/agents.yaml)
+      # Токены остальных профилей; пустой — профиль выключен.
+      GRAPHRAG_TOKEN_GEMINI: "${GRAPHRAG_TOKEN_GEMINI:-}"
+      GRAPHRAG_TOKEN_CODEX: "${GRAPHRAG_TOKEN_CODEX:-}"
+      GRAPHRAG_TOKEN_CC_LITELLM: "${GRAPHRAG_TOKEN_CC_LITELLM:-}"
+      GRAPHRAG_TOKEN_CC_DEEPSEEK: "${GRAPHRAG_TOKEN_CC_DEEPSEEK:-}"
+      GRAPHRAG_TOKEN_GROK: "${GRAPHRAG_TOKEN_GROK:-}"
+      GRAPHRAG_TOKEN_LOCAL: "${GRAPHRAG_TOKEN_LOCAL:-}"
+      GRAPHRAG_TOKEN_COMPASS: "${GRAPHRAG_TOKEN_COMPASS:-}"
+      AGENTS_CONFIG: /config/agents.yaml
+      PACKS_DIR: /packs
+    volumes:
+      - sqlite_data:/data
+      - ./packs:/packs:ro
+      - ./config:/config:ro

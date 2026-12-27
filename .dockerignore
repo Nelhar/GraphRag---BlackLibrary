@@ -1,0 +1,15 @@
+**
+!constraints.txt
+!common/
+!common/*.py
+!workers/
+!workers/*.py
+!workers/requirements*.txt
+!workers/Dockerfile*
+!mcp/
+!mcp/*.py
+!mcp/requirements.txt
+!mcp/Dockerfile
+**/__pycache__
+**/*.pyc
+**/.env*
