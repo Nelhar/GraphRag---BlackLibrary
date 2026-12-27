@@ -1,6 +1,7 @@
 """MCP-3: подтверждение записи сервером, очередь pending_writes, share_personal."""
 import importlib.util
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,10 @@ ELICIT = Agent("codex", "write", "elicit", "medium", True)
 PRIVATE = Agent("cc-deepseek", "write", "queue", "medium", False)
 EV = {"batch_id": "b1", "op": "upsert"}
 LEDGER = {"source_id": None, "chunk_ids": [], "entity_ids": [], "claim_ids": ["c1"]}
+
+
+def _now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class Bus:
@@ -84,11 +89,16 @@ def test_pending_journal(tmp_path):
     b = l1.pending_add("codex", "kb_link", "k2", EV, LEDGER, "p2")
     assert [p["id"] for p in l1.pending_list()] == [a, b]
     assert l1.pending_decide(a, "rejected", "не надо") == 1
-    assert l1.pending_decide(a, "approved") == 0                 # решённую не перерешать
+    def forbidden(*_args):
+        pytest.fail("решённую запись нельзя публиковать повторно")
+
+    with pytest.raises(ValueError):
+        approval.approve_pending(l1, a, forbidden, lambda: ("c", "b"), _now)
     l1._conn.execute("UPDATE pending_writes SET created_at = datetime('now', '-25 hours') WHERE id = ?", (b,))
     assert l1.pending_list() == []                                # истекла через 24 ч
     assert l1.pending_get(b)["status"] == "expired"
-    assert l1.pending_decide(b, "approved") == 0
+    with pytest.raises(ValueError):
+        approval.approve_pending(l1, b, forbidden, lambda: ("c", "b"), _now)
     assert l1.pending_get(a)["reason"] == "не надо"
 
 
@@ -128,29 +138,43 @@ def test_approve_pending_republishes_fresh(tmp_path):
            "op": "upsert", "claims": [{"claim_id": "c1"}]}
     pid = l1.pending_add("gemini", "kb_ingest_claim", "c1", old, LEDGER, "p")
     sent = []
+    timestamp = _now()
     res = approval.approve_pending(l1, pid, lambda k, e: sent.append((k, e)),
-                                   lambda: ("new-c", "new-b"), lambda: "2026-10-02T00:00:00Z")
+                                   lambda: ("new-c", "new-b"), lambda: timestamp)
     assert res == {"approved": pid, "batch_id": "new-b", "agent": "gemini", "tool": "kb_ingest_claim"}
     (key, ev), = sent
     assert key == "c1" and ev["batch_id"] == "new-b" and ev["correlation_id"] == "new-c"
-    assert ev["ts"] == "2026-10-02T00:00:00Z" and ev["claims"] == old["claims"]
+    assert ev["ts"] == timestamp and ev["ts"] != old["ts"] and ev["claims"] == old["claims"]
     assert l1.ledger_get("new-b")["claim_ids"] == ["c1"]
     assert l1.pending_get(pid)["status"] == "approved"
-    with pytest.raises(ValueError, match="уже approved"):
-        approval.approve_pending(l1, pid, lambda k, e: sent.append(1), lambda: ("a", "b"), lambda: "t")
+    assert approval.approve_pending(l1, pid, lambda k, e: sent.append(1),
+                                    lambda: ("a", "b"), _now) == res
     assert len(sent) == 1
+    assert l1.ledger_get("b") is None
 
 
-def test_approve_failed_publish_keeps_pending(tmp_path):
-    l1 = l1mod.L1(str(tmp_path / "l1.db"), 4)
+def test_approve_failed_publish_keeps_approved_delivery_uncertain(tmp_path):
+    path = str(tmp_path / "l1.db")
+    l1 = l1mod.L1(path, 4)
     pid = l1.pending_add("gemini", "kb_link", "k", EV, None, "p")
+    sent = []
 
     def boom(k, e):
+        sent.append((k, e))
         raise RuntimeError("брокер не подтвердил")
+
     with pytest.raises(RuntimeError):
-        approval.approve_pending(l1, pid, boom, lambda: ("c", "b"), lambda: "t")
-    assert l1.pending_get(pid)["status"] == "pending"
-    assert l1.ledger_get("b") is None
+        approval.approve_pending(l1, pid, boom, lambda: ("c", "b"), _now)
+    fresh = l1mod.L1(path, 4)
+    assert fresh.pending_get(pid)["status"] == "approved"
+    job = fresh.approval_job(pid)
+    assert job["state"] in {"unknown", "sending"}
+    assert (job["batch_id"], job["correlation_id"]) == ("b", "c")
+    assert fresh.ledger_get("b") is None
+    with pytest.raises(RuntimeError):
+        approval.approve_pending(fresh, pid, boom, lambda: ("different-c", "different-b"), _now)
+    assert len(sent) == 1 and sent[0][0] == "k"
+    assert fresh.approval_job(pid) == job
 
 
 def test_event_gets_agent_and_ledger_agent(tmp_path):
@@ -163,7 +187,7 @@ def test_event_gets_agent_and_ledger_agent(tmp_path):
     assert bus.published[0][1]["agent"] == "claude"
     l1 = l1mod.L1(str(tmp_path / "l1.db"), 4)
     pid = l1.pending_add("gemini", "kb_ingest_claim", "c1", EV, LEDGER, "p")
-    res = approval.approve_pending(l1, pid, lambda k, e: None, lambda: ("c", "b"), lambda: "t")
+    res = approval.approve_pending(l1, pid, lambda k, e: None, lambda: ("c", "b"), _now)
     assert l1.ledger_get(res["batch_id"])["agent"] == "gemini"
 
 

@@ -4,10 +4,12 @@
 функциями — логика проверяется тестом (tests/test_approval.py).
 """
 import json
+import sqlite3
 
 from agents import Agent
 
 APPROVE_CMD = "bash scripts/approve.sh approve {id}"
+APPROVAL_PROTOCOL = "0.2.1"
 
 
 class Rejected(PermissionError):
@@ -73,23 +75,43 @@ def hide_personal(agent: Agent, items: list[dict], field: str = "origin") -> lis
 # ---- решение человека (scripts/approve.py, SCR-2) ----
 
 def approve_pending(l1, pid: int, publish, new_ids, now) -> dict:
-    """Опубликовать отложенную запись со свежими ts/batch_id/correlation_id.
+    """Выполнить только устойчивую queued. publish возвращается лишь после ACK."""
+    try:
+        job = l1.prepare_approval(pid, new_ids, now)
+    except sqlite3.Error:
+        raise RuntimeError(f"запись #{pid}: решение не зафиксировано (ошибка SQLite)") from None
+    key = f"запись #{pid}, batch_id={job['batch_id']}, correlation_id={job['correlation_id']}"
+    if job["state"] == "queued":
+        try:
+            won = l1.claim_approval(pid)
+            if not won:
+                job = l1.approval_job(pid)
+        except (sqlite3.Error, RuntimeError):
+            raise RuntimeError(f"{key}: захват не подтверждён; сверить работу") from None
+        if won:
+            try:
+                publish(job["key"], json.loads(job["event_json"]))
+            except Exception:
+                _mark_unknown(l1, pid)
+                raise RuntimeError(f"{key}: доставка неизвестна; сверить транспорт, не переотправлять") from None
+            try:
+                job = l1.finish_approval(pid)
+            except Exception:
+                _mark_unknown(l1, pid)
+                raise RuntimeError(f"{key}: ACK получен, локальное завершение не подтверждено; не переотправлять") from None
+    state = job["state"] if job else None
+    if state == "acknowledged":
+        return {"approved": pid, "batch_id": job["batch_id"], "agent": job["agent"], "tool": job["tool"]}
+    if state == "conflict":
+        raise RuntimeError(f"{key}: ACK получен, конфликт локального завершения; не переотправлять")
+    if state == "sending":
+        raise RuntimeError(f"{key}: занято или доставка неизвестна (sending); не переотправлять")
+    raise RuntimeError(f"{key}: доставка неизвестна; сверить транспорт, не переотправлять")
 
-    publish(key, event) должна дождаться подтверждения брокера. Порядок:
-    публикация → журнал партий → статус approved. Сбой между шагами даёт
-    повторную публикацию при повторном approve — безопасно: id детерминированы."""
-    row = l1.pending_get(pid)
-    if row is None:
-        raise LookupError(f"нет отложенной записи #{pid}")
-    if row["status"] != "pending":
-        raise ValueError(f"запись #{pid} уже {row['status']} — повторно не публикую")
-    event = json.loads(row["event_json"])
-    event["correlation_id"], event["batch_id"] = new_ids()
-    event["ts"] = now()
-    publish(row["key"], event)
-    ledger = json.loads(row["ledger_json"])
-    if ledger is not None:
-        l1.ledger_put(event["batch_id"], ledger["source_id"], ledger["chunk_ids"],
-                       ledger["entity_ids"], ledger["claim_ids"], row["agent"])
-    l1.pending_decide(pid, "approved")
-    return {"approved": pid, "batch_id": event["batch_id"], "agent": row["agent"], "tool": row["tool"]}
+
+def _mark_unknown(l1, pid):
+    try:
+        l1.mark_approval_unknown(pid)
+    except (sqlite3.Error, RuntimeError):
+        # Устойчивый sending сам запрещает повтор; чужие терминальные состояния не трогаем.
+        pass

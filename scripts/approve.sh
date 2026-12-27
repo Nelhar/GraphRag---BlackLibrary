@@ -3,8 +3,7 @@
 #   bash scripts/approve.sh list | show <id> | approve <id> | reject <id> "<причина>"
 # approve — ЗАПИСЬ в базу (через шину): решает человек.
 set -euo pipefail
-export MSYS_NO_PATHCONV=1   # Git Bash: не переписывать /tmp/... в аргументах
+export MSYS_NO_PATHCONV=1   # Git Bash: сохранить /app и аргументы CLI без изменений
 cd "$(dirname "$0")/.."
 
-docker compose exec -T mcp sh -c 'cat > /tmp/approve.py' < scripts/approve.py
-docker compose exec -T -w /app -e PYTHONPATH=/app mcp python /tmp/approve.py "$@"
+docker compose exec -T -w /app -e PYTHONPATH=/app mcp python - "$@" < scripts/approve.py
