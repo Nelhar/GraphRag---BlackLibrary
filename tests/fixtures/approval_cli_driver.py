@@ -10,8 +10,29 @@ from pathlib import Path
 from types import ModuleType
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "mcp"), str(ROOT)]
 mode, dbpath, logfile, *args = sys.argv[1:]
+script = ROOT / "scripts/approve.py"
+module_root = ROOT
+if args[:1] == ["--sources"]:
+    script, module_root = map(Path, args[1:3])
+    args = args[3:]
+
+    def trace_sqlite(event, _args):
+        if event == "sqlite3.connect":
+            Path(logfile + ".sqlite-opened").touch()
+
+    sys.addaudithook(trace_sqlite)
+
+
+class IsolatedPath(list):
+    def insert(self, index, path):
+        # Don't give either historical CLI access to a real container mount.
+        if path != "/app":
+            super().insert(index, path)
+
+
+sys.path = IsolatedPath([str(module_root / "mcp"), str(module_root),
+                         *(path for path in sys.path if path != "/app")])
 os.environ.update(SQLITE_PATH=dbpath, EMBED_DIM="4", KAFKA_BOOTSTRAP_SERVERS="test-not-a-broker")
 
 
@@ -38,6 +59,12 @@ class Producer:
     def flush(self, _timeout):
         if mode == "lose-ack":
             return 1
+        if mode == "no-callback":
+            return 0
+        if mode == "callback-error":
+            self.callback(RuntimeError("synthetic delivery error"), None)
+            audit("error", batch_id=self.event["batch_id"])
+            return 0
         if mode == "late-conflict":
             # Deliberately simulate a legacy writer bypassing the public guard.
             # The foreign ledger commits on another SQLite connection during send.
@@ -54,7 +81,7 @@ class Producer:
 
 
 if mode in {"prepare", "open-legacy"}:
-    from l1 import L1
+    from l1 import L1Store as L1
 
     if mode == "open-legacy":
         print("READY", flush=True)
@@ -71,5 +98,5 @@ else:
     kafka = ModuleType("confluent_kafka")
     kafka.Producer = Producer
     sys.modules["confluent_kafka"] = kafka
-    sys.argv = [str(ROOT / "scripts/approve.py"), *args]
+    sys.argv = [str(script), *args]
     runpy.run_path(sys.argv[0], run_name="__main__")

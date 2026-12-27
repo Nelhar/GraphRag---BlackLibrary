@@ -9,7 +9,7 @@ import sqlite3
 from agents import Agent
 
 APPROVE_CMD = "bash scripts/approve.sh approve {id}"
-APPROVAL_PROTOCOL = "0.2.1"
+APPROVAL_CLI_PROTOCOL = "approval-cli-v1"
 
 
 class Rejected(PermissionError):
@@ -74,7 +74,7 @@ def hide_personal(agent: Agent, items: list[dict], field: str = "origin") -> lis
 
 # ---- решение человека (scripts/approve.py, SCR-2) ----
 
-def approve_pending(l1, pid: int, publish, new_ids, now) -> dict:
+def approve_pending_v1(l1, pid: int, publish, new_ids, now) -> dict:
     """Выполнить только устойчивую queued. publish возвращается лишь после ACK."""
     try:
         job = l1.prepare_approval(pid, new_ids, now)

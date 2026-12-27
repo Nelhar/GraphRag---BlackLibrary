@@ -23,7 +23,8 @@ import sys
 import time
 import uuid
 
-APPROVAL_PROTOCOL = "0.2.1"
+APPROVAL_CLI_PROTOCOL = "approval-cli-v1"
+_PENDING_PROTOCOL = "0.2.1"
 
 
 def _publish(key: str, event: dict):
@@ -51,7 +52,7 @@ def _run(l1, approve_pending, args):
         print(f"{'всего' if show_all else 'ждут подтверждения'}: {len(rows)}")
         for r in rows:
             extra = "" if r["status"] == "pending" else f"  [{r['status']} {r['decided_at']} {r['reason'] or ''}]"
-            if r["approval_protocol"] != APPROVAL_PROTOCOL:
+            if r["approval_protocol"] != _PENDING_PROTOCOL:
                 extra += "  [legacy: сверка]"
             elif show_all and r["status"] == "approved":
                 job = l1.approval_job(r["id"])
@@ -103,11 +104,11 @@ def main(args):
         import l1
     except (ImportError, OSError):
         sys.exit("невозможно загрузить модули approval/l1; проверьте образ MCP")
-    if any(getattr(mod, "APPROVAL_PROTOCOL", None) != APPROVAL_PROTOCOL for mod in (approval, l1)):
-        sys.exit(f"несовместимые CLI и образ MCP: требуется протокол approval {APPROVAL_PROTOCOL}")
+    if any(getattr(mod, "APPROVAL_CLI_PROTOCOL", None) != APPROVAL_CLI_PROTOCOL for mod in (approval, l1)):
+        sys.exit(f"несовместимые CLI и образ MCP: требуется протокол {APPROVAL_CLI_PROTOCOL}")
     try:
-        store = l1.L1(os.environ.get("SQLITE_PATH", "/data/l1.db"), int(os.environ.get("EMBED_DIM", "1024")))
-        return _run(store, approval.approve_pending, args)
+        store = l1.L1Store(os.environ.get("SQLITE_PATH", "/data/l1.db"), int(os.environ.get("EMBED_DIM", "1024")))
+        return _run(store, approval.approve_pending_v1, args)
     except (sqlite3.Error, OSError):
         sys.exit("локальное хранилище SQLite недоступно; проверьте состояние заявки по pid")
     except (LookupError, ValueError, RuntimeError) as exc:

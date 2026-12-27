@@ -74,7 +74,8 @@ CREATE TABLE IF NOT EXISTS approval_jobs (
 );
 """
 
-APPROVAL_PROTOCOL = "0.2.1"
+APPROVAL_CLI_PROTOCOL = "approval-cli-v1"
+_PENDING_PROTOCOL = "0.2.1"
 PENDING_TTL_HOURS = 24
 _EXPIRES = f"datetime(created_at, '+{PENDING_TTL_HOURS} hours')"
 _EXPIRED = f"{_EXPIRES} < datetime('now')"
@@ -84,7 +85,7 @@ class _CommitUnknown(RuntimeError):
     """The connection cannot prove the transaction was rolled back."""
 
 
-class L1:
+class L1Store:
     def __init__(self, path: str, dim: int):
         self.dim = dim
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -291,7 +292,7 @@ class L1:
             cur = self._conn.execute(
                 "INSERT INTO pending_writes (agent, tool, key, event_json, ledger_json, preview, approval_protocol) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (agent, tool, key, json.dumps(event, ensure_ascii=False), json.dumps(ledger), preview, APPROVAL_PROTOCOL),
+                (agent, tool, key, json.dumps(event, ensure_ascii=False), json.dumps(ledger), preview, _PENDING_PROTOCOL),
             )
             self._conn.commit()
         return cur.lastrowid
@@ -343,7 +344,7 @@ class L1:
             f"decided_at = datetime('now'), reason = CASE WHEN {_EXPIRED} THEN reason ELSE ? END "
             f"WHERE id = ? AND status = 'pending' AND {_EXPIRES} IS NOT NULL "
             f"AND (? = 'rejected' OR approval_protocol = ? OR {_EXPIRED})",
-            (status, reason, pid, status, APPROVAL_PROTOCOL),
+            (status, reason, pid, status, _PENDING_PROTOCOL),
         )
         return self._pending_row(conn, pid) if cur.rowcount == 1 else None
 
@@ -400,7 +401,7 @@ class L1:
             return job
         if row is None:
             raise LookupError(f"нет отложенной записи #{pid}")
-        if row["approval_protocol"] != APPROVAL_PROTOCOL and row["status"] in {"pending", "approved"}:
+        if row["approval_protocol"] != _PENDING_PROTOCOL and row["status"] in {"pending", "approved"}:
             raise ValueError(f"запись #{pid}: историческая заявка без устойчивой работы; требуется сверка по pid")
         raise ValueError(f"запись #{pid}: {row['status']}; работа не создана")
 

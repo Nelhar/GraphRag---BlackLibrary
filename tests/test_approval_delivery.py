@@ -8,8 +8,8 @@ from threading import Barrier, Event
 
 import pytest
 
-from approval import approve_pending
-from l1 import L1
+import approval
+from l1 import L1Store as L1
 
 
 AGENT = "gemini"
@@ -50,7 +50,7 @@ def test_approve_commits_before_sender_and_reject_loses(tmp_path):
         assert release.wait(WAIT), "reject did not finish while sender was gated"
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        work = pool.submit(approve_pending, writer, pid, send, ids, utc_now)
+        work = pool.submit(approval.approve_pending_v1, writer, pid, send, ids, utc_now)
         try:
             assert entered.wait(WAIT), "sender was not reached"
             rejected = rival.pending_decide(pid, "rejected", "competing decision")
@@ -130,7 +130,7 @@ def test_approve_loses_to_an_already_committed_decision(tmp_path, first):
     def approve():
         start.set()
         assert committed.wait(WAIT)
-        return approve_pending(writer, pid, no_send, ids, utc_now)
+        return approval.approve_pending_v1(writer, pid, no_send, ids, utc_now)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         result = pool.submit(approve)
@@ -180,7 +180,7 @@ def test_hrev01_v1_ttl_at_one_utc_second(tmp_path, operation, age):
         expired = age > 86400
         if operation == "approve":
             def approve():
-                return approve_pending(db, pid, lambda *a: calls.append(a), ids, lambda: timestamp)
+                return approval.approve_pending_v1(db, pid, lambda *a: calls.append(a), ids, lambda: timestamp)
             if expired:
                 with pytest.raises(ValueError):
                     approve()
@@ -218,7 +218,7 @@ def test_hrev01_time_is_checked_at_transition_not_before_writer_lock(tmp_path, o
     def decide():
         if operation == "approve":
             with pytest.raises(ValueError):
-                approve_pending(db, pid, no_send, ids, clock)
+                approval.approve_pending_v1(db, pid, no_send, ids, clock)
         else:
             assert db.pending_decide(pid, "rejected", "must not win after the wait") == 0
 
@@ -248,7 +248,7 @@ def test_real_insert_failure_rolls_back_decision(tmp_path):
               "BEGIN SELECT RAISE(ABORT, 'synthetic job insert aborted'); END")
 
     with pytest.raises((RuntimeError, ValueError, sqlite3.DatabaseError)):
-        approve_pending(db, pid, no_send, ids, utc_now)
+        approval.approve_pending_v1(db, pid, no_send, ids, utc_now)
     fresh = L1(path, 4)
     assert fresh.pending_get(pid)["status"] == "pending"
     assert fresh.approval_job(pid) is None and job_count(path, pid) == 0
@@ -266,7 +266,7 @@ def test_hrev02_ledger_first_cannot_be_overwritten_or_approved(tmp_path):
         pass  # No public exception type was specified for ledger_put.
     pid = enqueue(second)
     with pytest.raises(ValueError):
-        approve_pending(second, pid, no_send, ids, utc_now)
+        approval.approve_pending_v1(second, pid, no_send, ids, utc_now)
     assert ledger_snapshot(path) == original
     assert first.pending_get(pid)["status"] == "pending"
     assert first.approval_job(pid) is None and job_count(path, pid) == 0

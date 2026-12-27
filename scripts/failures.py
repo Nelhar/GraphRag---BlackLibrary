@@ -16,7 +16,7 @@ import sys
 
 logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
 sys.path.insert(0, "/app")
-from l1 import L1  # noqa: E402
+from l1 import L1Store as L1  # noqa: E402
 
 l1 = L1(os.environ.get("SQLITE_PATH", "/data/l1.db"), int(os.environ.get("EMBED_DIM", "1024")))
 args = sys.argv[1:]

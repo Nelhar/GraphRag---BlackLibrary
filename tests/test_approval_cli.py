@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from l1 import L1
+from l1 import L1Store as L1
 
 from test_approval_delivery import (
     CLAIM, EVENT, KEY, LEDGER, WAIT, binding, enqueue, expected, ids,

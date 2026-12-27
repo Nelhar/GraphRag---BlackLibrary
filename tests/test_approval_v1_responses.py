@@ -9,7 +9,7 @@ from agents import Agent, current_agent
 from approval import Rejected, claim_origin, submit
 from common.ids import make_id, normalize
 from common.sections import assign_sections
-from l1 import L1
+from l1 import L1Store as L1
 
 from test_approval_delivery import ledger_snapshot, sql, utc_now
 

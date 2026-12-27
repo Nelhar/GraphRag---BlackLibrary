@@ -29,7 +29,7 @@ from common.sections import assign_sections
 from db import DB
 from common.embeddings import Embedder, check_model_digest
 from common.ids import make_id, normalize
-from l1 import L1
+from l1 import L1Store as L1
 from common import read_clickhouse, read_neo4j
 from orchestrator import Orchestrator, merge_fetch, rank_and_trim
 from packs import PackRegistry

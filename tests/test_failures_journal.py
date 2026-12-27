@@ -17,7 +17,7 @@ def test_migration_and_resolve(tmp_path):
     old.execute("INSERT INTO ingest_failures (batch_id, item_id, error) VALUES ('b0', 's0', 'старый')")
     old.commit(); old.close()
 
-    l1 = l1mod.L1(str(db), 4)
+    l1 = l1mod.L1Store(str(db), 4)
     l1.failure_add("b1", "s1", "boom", '{"worker": "neo4j"}')
     assert len(l1.failures_list()) == 2
     assert len(l1.failures_for("b0")) == 1
@@ -29,4 +29,4 @@ def test_migration_and_resolve(tmp_path):
     everything = l1.failures_list(include_resolved=True)
     assert everything[0]["resolution"] == "проверено" and everything[1]["summary"] == '{"worker": "neo4j"}'
 
-    l1mod.L1(str(db), 4)  # повторный старт: миграция идемпотентна
+    l1mod.L1Store(str(db), 4)  # повторный старт: миграция идемпотентна
