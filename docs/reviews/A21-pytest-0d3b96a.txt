@@ -1,0 +1,361 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-8.4.2, pluggy-1.7.0 -- <venv>\Scripts\python.exe
+rootdir: <repo>
+plugins: anyio-4.16.0
+collecting ... collected 334 items
+
+docs/tools/test_snapshot.py::SnapshotTest::test_bl01_control PASSED
+docs/tools/test_snapshot.py::SnapshotTest::test_missing_path_fails_closed PASSED
+tests/test_agents_auth.py::test_unknown_token_401 PASSED
+tests/test_agents_auth.py::test_health_open PASSED
+tests/test_agents_auth.py::test_no_profiles_denies_access PASSED
+tests/test_agents_auth.py::test_two_tokens_two_agents_in_thread PASSED
+tests/test_agents_auth.py::test_mcp_closed_without_profiles PASSED
+tests/test_agents_config.py::test_repo_config_is_valid PASSED
+tests/test_agents_config.py::test_missing_token_disables_profile PASSED
+tests/test_agents_config.py::test_invalid_profile_refuses[{token_env: T_A, scope: superuser, approval: queue, trust: low, share_personal: true}-scope] PASSED
+tests/test_agents_config.py::test_invalid_profile_refuses[{token_env: T_A, scope: read, approval: auto, trust: low, share_personal: true}-approval] PASSED
+tests/test_agents_config.py::test_invalid_profile_refuses[{token_env: T_A, scope: read, approval: queue, trust: max, share_personal: true}-trust] PASSED
+tests/test_agents_config.py::test_invalid_profile_refuses[{token_env: T_A, scope: read, approval: queue, trust: low, share_personal: yes please}-share_personal] PASSED
+tests/test_agents_config.py::test_invalid_profile_refuses[{token_env: T_A, scope: read}-\u043f\u043e\u043b\u044f] PASSED
+tests/test_agents_config.py::test_bad_name_and_shared_token PASSED
+tests/test_agents_config.py::test_scope_order PASSED
+tests/test_approval.py::test_client_publishes_as_before PASSED
+tests/test_approval.py::test_queue_does_not_publish PASSED
+tests/test_approval.py::test_elicit[True-1-0] PASSED
+tests/test_approval.py::test_elicit[None-0-1] PASSED
+tests/test_approval.py::test_elicit_rejected PASSED
+tests/test_approval.py::test_personal_filter PASSED
+tests/test_approval.py::test_pending_journal PASSED
+tests/test_approval.py::test_elicit_unsupported_client_goes_to_queue PASSED
+tests/test_approval.py::test_approve_pending_republishes_fresh PASSED
+tests/test_approval.py::test_approve_failed_publish_keeps_approved_delivery_uncertain PASSED
+tests/test_approval.py::test_event_gets_agent_and_ledger_agent PASSED
+tests/test_approval.py::test_claim_origin_by_trust PASSED
+tests/test_approval.py::test_ledger_agent_migration PASSED
+tests/test_approval_cli.py::test_queued_resume_after_lost_prepare_answer_and_repeat_ack[kb_ingest_claim] T13 queued/ACK pid=1 batch=batch corr=corr calls=1 ledger=1 codes=[73, 0, 0]
+PASSED
+tests/test_approval_cli.py::test_queued_resume_after_lost_prepare_answer_and_repeat_ack[kb_link] T13 queued/ACK pid=1 batch=batch corr=corr calls=1 ledger=0 codes=[73, 0, 0]
+PASSED
+tests/test_approval_cli.py::test_two_cli_contenders_during_active_send T03a claim race pid=1 batch=batch corr=corr calls=1 ledger=1 codes=[0, 1]
+PASSED
+tests/test_approval_cli.py::test_hrev03_uncertain_work_is_never_replayed_after_restart_or_ttl[crash-before-produce] HREV-03 crash-before-produce pid=1 batch=7fd20b376eea4e248e2e892e5277df64 corr=cf58ab5ca6014e93a358d7be55f3b98e decision=approved delivery=sending calls=0 ledger=0 codes=[74, 1, 1]
+PASSED
+tests/test_approval_cli.py::test_hrev03_uncertain_work_is_never_replayed_after_restart_or_ttl[lose-ack] HREV-03 lose-ack pid=1 batch=66eb91d15677489b9d595ff9b66e4ed1 corr=de1013d44c6b49bd9b54279af1ff4a68 decision=approved delivery=unknown calls=1 ledger=0 codes=[1, 1, 1]
+PASSED
+tests/test_approval_cli.py::test_hrev03_uncertain_work_is_never_replayed_after_restart_or_ttl[ledger-rollback] HREV-03 ledger-rollback pid=1 batch=188ad65ea8e0466cae468dd73165a444 corr=a3282e2dbbc2476195583a4db33bc995 decision=approved delivery=unknown calls=1 ledger=0 codes=[1, 1, 1]
+PASSED
+tests/test_approval_cli.py::test_hrev03_uncertain_work_is_never_replayed_after_restart_or_ttl[ack-state-rollback] HREV-03 ack-state-rollback pid=1 batch=ba815de921424b8f9d43f7060ce8892e corr=ef3dc4a02d6a426283e61856f6bf7734 decision=approved delivery=unknown calls=1 ledger=0 codes=[1, 1, 1]
+PASSED
+tests/test_approval_cli.py::test_hrev02_late_conflict_preserves_foreign_ledger[False] HREV-02 first pid=1 batch=04a78ed551ee482396b5160e9d6d65f0 corr=37f4f009d98841169610d9c30c067217 calls=1 ACK=1 foreign_retained=True exit=1
+HREV-02 late conflict pid=1 batch=04a78ed551ee482396b5160e9d6d65f0 corr=37f4f009d98841169610d9c30c067217 approved/conflict calls=1 foreign_ledger=unchanged codes=[1, 1]
+PASSED
+tests/test_approval_cli.py::test_hrev02_late_conflict_preserves_foreign_ledger[True] HREV-02 first pid=1 batch=a78c463389ad44078fd33c142e509e89 corr=49fbcb331bec4adfa0cfcf08c89c627f calls=1 ACK=1 foreign_retained=True exit=1
+HREV-02 late conflict pid=1 batch=a78c463389ad44078fd33c142e509e89 corr=49fbcb331bec4adfa0cfcf08c89c627f approved/unknown calls=1 foreign_ledger=unchanged codes=[1, 1]
+PASSED
+tests/test_approval_cli.py::test_t13_reject_cli_response_keeps_original_shape PASSED
+tests/test_approval_cli.py::test_two_cli_migrations_preserve_history_and_do_not_quarantine_new_pending PASSED
+tests/test_approval_cli_version.py::test_t13_version_old_cli_no_callback T13-version e9102c2 CLI + worktree MCP, no callback: exit=1 transport=[] decision=[('pending',)] jobs=[]
+PASSED
+tests/test_approval_cli_version.py::test_t13_version_missing_agents_is_not_protocol_refusal[e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_missing_agents_is_not_protocol_refusal[e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_missing_agents_is_not_protocol_refusal[worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[approve-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[approve-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[approve-worktree-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[approve-worktree-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[reject-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[reject-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[reject-worktree-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[reject-worktree-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[list-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[list-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[list-worktree-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[list-worktree-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[show-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[show-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[show-worktree-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[show-worktree-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[count-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[count-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[count-worktree-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[count-worktree-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[count-stale-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[count-stale-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[count-stale-worktree-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_pair_refuses_before_decision_or_expiry[count-stale-worktree-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_diagnostic_does_not_migrate_legacy_schema[list-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_diagnostic_does_not_migrate_legacy_schema[list-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_diagnostic_does_not_migrate_legacy_schema[list-worktree-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_diagnostic_does_not_migrate_legacy_schema[list-worktree-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_diagnostic_does_not_migrate_legacy_schema[show-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_diagnostic_does_not_migrate_legacy_schema[show-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_diagnostic_does_not_migrate_legacy_schema[show-worktree-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_diagnostic_does_not_migrate_legacy_schema[show-worktree-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_diagnostic_does_not_migrate_legacy_schema[count-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_diagnostic_does_not_migrate_legacy_schema[count-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_diagnostic_does_not_migrate_legacy_schema[count-worktree-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_diagnostic_does_not_migrate_legacy_schema[count-worktree-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_diagnostic_does_not_migrate_legacy_schema[count-stale-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_diagnostic_does_not_migrate_legacy_schema[count-stale-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_diagnostic_does_not_migrate_legacy_schema[count-stale-worktree-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_mixed_diagnostic_does_not_migrate_legacy_schema[count-stale-worktree-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[approve-modern_queue-only-approval-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[approve-modern_queue-only-approval-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[approve-modern_queue-only-approval-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[approve-modern_queue-only-approval-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[approve-modern_queue-only-approval-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[approve-modern_queue-only-approval-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[approve-modern_queue-only-l1-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[approve-modern_queue-only-l1-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[approve-modern_queue-only-l1-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[approve-modern_queue-only-l1-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[approve-modern_queue-only-l1-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[approve-modern_queue-only-l1-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[reject-modern_queue-only-approval-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[reject-modern_queue-only-approval-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[reject-modern_queue-only-approval-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[reject-modern_queue-only-approval-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[reject-modern_queue-only-approval-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[reject-modern_queue-only-approval-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[reject-modern_queue-only-l1-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[reject-modern_queue-only-l1-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[reject-modern_queue-only-l1-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[reject-modern_queue-only-l1-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[reject-modern_queue-only-l1-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[reject-modern_queue-only-l1-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-modern_queue-only-approval-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-modern_queue-only-approval-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-modern_queue-only-approval-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-modern_queue-only-approval-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-modern_queue-only-approval-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-modern_queue-only-approval-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-modern_queue-only-l1-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-modern_queue-only-l1-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-modern_queue-only-l1-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-modern_queue-only-l1-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-modern_queue-only-l1-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-modern_queue-only-l1-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-modern_queue-only-approval-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-modern_queue-only-approval-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-modern_queue-only-approval-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-modern_queue-only-approval-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-modern_queue-only-approval-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-modern_queue-only-approval-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-modern_queue-only-l1-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-modern_queue-only-l1-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-modern_queue-only-l1-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-modern_queue-only-l1-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-modern_queue-only-l1-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-modern_queue-only-l1-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-modern_queue-only-approval-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-modern_queue-only-approval-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-modern_queue-only-approval-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-modern_queue-only-approval-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-modern_queue-only-approval-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-modern_queue-only-approval-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-modern_queue-only-l1-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-modern_queue-only-l1-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-modern_queue-only-l1-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-modern_queue-only-l1-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-modern_queue-only-l1-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-modern_queue-only-l1-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-modern_queue-only-approval-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-modern_queue-only-approval-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-modern_queue-only-approval-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-modern_queue-only-approval-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-modern_queue-only-approval-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-modern_queue-only-approval-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-modern_queue-only-l1-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-modern_queue-only-l1-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-modern_queue-only-l1-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-modern_queue-only-l1-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-modern_queue-only-l1-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-modern_queue-only-l1-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-legacy_queue-only-approval-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-legacy_queue-only-approval-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-legacy_queue-only-approval-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-legacy_queue-only-approval-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-legacy_queue-only-approval-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-legacy_queue-only-approval-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-legacy_queue-only-l1-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-legacy_queue-only-l1-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-legacy_queue-only-l1-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-legacy_queue-only-l1-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-legacy_queue-only-l1-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[list-legacy_queue-only-l1-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-legacy_queue-only-approval-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-legacy_queue-only-approval-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-legacy_queue-only-approval-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-legacy_queue-only-approval-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-legacy_queue-only-approval-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-legacy_queue-only-approval-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-legacy_queue-only-l1-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-legacy_queue-only-l1-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-legacy_queue-only-l1-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-legacy_queue-only-l1-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-legacy_queue-only-l1-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[show-legacy_queue-only-l1-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-legacy_queue-only-approval-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-legacy_queue-only-approval-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-legacy_queue-only-approval-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-legacy_queue-only-approval-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-legacy_queue-only-approval-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-legacy_queue-only-approval-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-legacy_queue-only-l1-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-legacy_queue-only-l1-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-legacy_queue-only-l1-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-legacy_queue-only-l1-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-legacy_queue-only-l1-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-legacy_queue-only-l1-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-legacy_queue-only-approval-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-legacy_queue-only-approval-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-legacy_queue-only-approval-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-legacy_queue-only-approval-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-legacy_queue-only-approval-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-legacy_queue-only-approval-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-legacy_queue-only-l1-e9102c2-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-legacy_queue-only-l1-e9102c2-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-legacy_queue-only-l1-e9102c2-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-legacy_queue-only-l1-e2d9448-e9102c2] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-legacy_queue-only-l1-e2d9448-e2d9448] PASSED
+tests/test_approval_cli_version.py::test_t13_version_partial_update_refuses_before_sqlite[count-stale-legacy_queue-only-l1-e2d9448-worktree] PASSED
+tests/test_approval_cli_version.py::test_t13_version_current_pair_callback[ack-acknowledged-transport0] PASSED
+tests/test_approval_cli_version.py::test_t13_version_current_pair_callback[callback-error-unknown-transport1] PASSED
+tests/test_approval_cli_version.py::test_t13_version_current_pair_callback[no-callback-unknown-transport2] PASSED
+tests/test_approval_delivery.py::test_approve_commits_before_sender_and_reject_loses T03a approve-first pid=1: {'reject_rowcount': 0, 'calls': [('claim1', 'batch')], 'response': {'approved': 1, 'batch_id': 'batch', 'agent': 'gemini', 'tool': 'kb_ingest_claim'}, 'status': 'approved', 'ledger': {'source_id': None, 'chunk_ids': [], 'entity_ids': [], 'claim_ids': ['claim1'], 'agent': 'gemini'}}
+PASSED
+tests/test_approval_delivery.py::test_approve_loses_to_an_already_committed_decision[reject] PASSED
+tests/test_approval_delivery.py::test_approve_loses_to_an_already_committed_decision[expiry] PASSED
+tests/test_approval_delivery.py::test_direct_decision_cannot_approve_without_a_job PASSED
+tests/test_approval_delivery.py::test_hrev01_v1_ttl_at_one_utc_second[approve-23h59m59s] PASSED
+tests/test_approval_delivery.py::test_hrev01_v1_ttl_at_one_utc_second[approve-24h] PASSED
+tests/test_approval_delivery.py::test_hrev01_v1_ttl_at_one_utc_second[approve-24h00m01s] PASSED
+tests/test_approval_delivery.py::test_hrev01_v1_ttl_at_one_utc_second[reject-23h59m59s] PASSED
+tests/test_approval_delivery.py::test_hrev01_v1_ttl_at_one_utc_second[reject-24h] PASSED
+tests/test_approval_delivery.py::test_hrev01_v1_ttl_at_one_utc_second[reject-24h00m01s] PASSED
+tests/test_approval_delivery.py::test_hrev01_v1_ttl_at_one_utc_second[cleanup-23h59m59s] PASSED
+tests/test_approval_delivery.py::test_hrev01_v1_ttl_at_one_utc_second[cleanup-24h] PASSED
+tests/test_approval_delivery.py::test_hrev01_v1_ttl_at_one_utc_second[cleanup-24h00m01s] PASSED
+tests/test_approval_delivery.py::test_hrev01_time_is_checked_at_transition_not_before_writer_lock[approve] PASSED
+tests/test_approval_delivery.py::test_hrev01_time_is_checked_at_transition_not_before_writer_lock[reject] PASSED
+tests/test_approval_delivery.py::test_real_insert_failure_rolls_back_decision PASSED
+tests/test_approval_delivery.py::test_hrev02_ledger_first_cannot_be_overwritten_or_approved PASSED
+tests/test_approval_delivery.py::test_hrev02_queued_reservation_blocks_general_ledger_put[kb_ingest_claim] PASSED
+tests/test_approval_delivery.py::test_hrev02_queued_reservation_blocks_general_ledger_put[kb_link] PASSED
+tests/test_approval_delivery.py::test_hrev02_two_connections_cannot_reserve_one_batch PASSED
+tests/test_approval_delivery.py::test_hrev02_direct_ledger_writer_races_approval_reservation PASSED
+tests/test_approval_v1_responses.py::test_t13_v1_write_responses[client-None-direct] PASSED
+tests/test_approval_v1_responses.py::test_t13_v1_write_responses[elicit-True-direct] PASSED
+tests/test_approval_v1_responses.py::test_t13_v1_write_responses[elicit-False-refused] PASSED
+tests/test_approval_v1_responses.py::test_t13_v1_write_responses[elicit-None-pending] PASSED
+tests/test_approval_v1_responses.py::test_t13_v1_write_responses[queue-None-pending] PASSED
+tests/test_approval_v1_responses.py::test_t03b_v1_one_clickhouse_chunk_same_id_after_title_only_change PASSED
+tests/test_approval_v1_responses.py::test_t13_unavailable_ledger_does_not_invent_status PASSED
+tests/test_batch_order.py::test_ch_reingest_upsert_delete_upsert PASSED
+tests/test_batch_order.py::test_ch_delete_then_upsert PASSED
+tests/test_batch_order.py::test_ch_consecutive_upserts_merged PASSED
+tests/test_batch_order.py::test_neo_reingest_upsert_delete_upsert PASSED
+tests/test_batch_order.py::test_neo_delete_then_upsert PASSED
+tests/test_batch_order.py::test_neo_consecutive_upserts_merged PASSED
+tests/test_batch_order.py::test_segment_ops_shape PASSED
+tests/test_failures_journal.py::test_migration_and_resolve PASSED
+tests/test_ids_parity.py::test_single_definition PASSED
+tests/test_ids_parity.py::test_inject_uses_common PASSED
+tests/test_ids_parity.py::test_normalize[Transactional Outbox-transactional outbox] PASSED
+tests/test_ids_parity.py::test_normalize[  transactional   OUTBOX. -transactional outbox] PASSED
+tests/test_ids_parity.py::test_normalize[\u2014Saga\u2014-saga] PASSED
+tests/test_ids_parity.py::test_golden_chunk_matches_stored_id PASSED
+tests/test_lexical.py::test_tokenize_basic PASSED
+tests/test_lexical.py::test_tokenize_stopwords_short_dupes PASSED
+tests/test_lexical.py::test_rrf_sums_across_groups PASSED
+tests/test_lexical.py::test_lex_does_not_introduce_new_candidates PASSED
+tests/test_lexical.py::test_lex_strong_flag_governs_strong PASSED
+tests/test_lexical.py::test_lex_below_floor_adds_nothing PASSED
+tests/test_lexical.py::test_graph_related_boosts_candidate_and_is_exposed PASSED
+tests/test_lexical.py::test_graph_related_not_a_new_candidate PASSED
+tests/test_missing_endpoints.py::test_one_of_three_relations_missing PASSED
+tests/test_missing_endpoints.py::test_claim_derived_from_missing PASSED
+tests/test_missing_endpoints.py::test_all_present_nothing_reported PASSED
+tests/test_provenance.py::test_rows_carry_agent PASSED
+tests/test_provenance.py::test_event_without_agent_keeps_created_by PASSED
+tests/test_provenance.py::test_cypher_created_by_only_on_create PASSED
+tests/test_provenance.py::test_clickhouse_created_by PASSED
+tests/test_provenance_common.py::test_agent_names PASSED
+tests/test_provenance_common.py::test_rel_types PASSED
+tests/test_quality.py::test_prose_ok PASSED
+tests/test_quality.py::test_tiny PASSED
+tests/test_quality.py::test_toc PASSED
+tests/test_quality.py::test_index PASSED
+tests/test_quality.py::test_content_mentioning_credit_card_or_license_is_ok PASSED
+tests/test_quality.py::test_legal_front_matter PASSED
+tests/test_quality.py::test_diagram_labels_are_not_nav PASSED
+tests/test_quality.py::test_neo4j_applies_chunk_quality_event PASSED
+tests/test_query_expiry.py::test_fresh_not_expired PASSED
+tests/test_query_expiry.py::test_within_slack_not_expired PASSED
+tests/test_query_expiry.py::test_past_deadline_expired PASSED
+tests/test_query_expiry.py::test_minute_old_expired PASSED
+tests/test_query_expiry.py::test_missing_or_bad_ts_not_expired PASSED
+tests/test_rank_and_trim.py::test_below_floor_dropped PASSED
+tests/test_rank_and_trim.py::test_strong_flag PASSED
+tests/test_rank_and_trim.py::test_weak_match_truncated PASSED
+tests/test_rank_and_trim.py::test_max_two_per_source PASSED
+tests/test_rank_and_trim.py::test_char_budget PASSED
+tests/test_rank_and_trim.py::test_snippet_truncated PASSED
+tests/test_rank_and_trim.py::test_dedup_by_id PASSED
+tests/test_rank_and_trim.py::test_limit_respected_and_max_eight PASSED
+tests/test_read_direct.py::test_direct_mode_no_kafka_mark PASSED
+tests/test_read_direct.py::test_auto_falls_back_and_marks_kafka PASSED
+tests/test_read_direct.py::test_auto_uses_kafka_when_alive PASSED
+tests/test_read_direct.py::test_direct_branch_failure_and_timeout_degrade PASSED
+tests/test_read_direct.py::test_neighbors_only_neo4j PASSED
+tests/test_rel_type_guard.py::test_bad_rel_type_to_dlq PASSED
+tests/test_rel_type_guard.py::test_dlq_payload_kind PASSED
+tests/test_release.py::test_delivery_failure[False-rejected] PASSED
+tests/test_release.py::test_delivery_failure[False-timeout] PASSED
+tests/test_release.py::test_delivery_failure[True-rejected] PASSED
+tests/test_release.py::test_delivery_failure[True-timeout] PASSED
+tests/test_release.py::test_failed_query_releases_waiter PASSED
+tests/test_release.py::test_tombstone PASSED
+tests/test_release.py::test_small_graph[0] PASSED
+tests/test_release.py::test_small_graph[1] PASSED
+tests/test_release.py::test_small_graph[2] PASSED
+tests/test_release.py::test_full_graph_next_requires_consecutive_indices PASSED
+tests/test_release.py::test_malformed_event_committed_only_after_delivery PASSED
+tests/test_release.py::test_df_cache_has_capacity PASSED
+tests/test_scopes.py::test_server_declares_expected_scopes PASSED
+tests/test_scopes.py::test_scope_matrix[read-read] PASSED
+tests/test_scopes.py::test_scope_matrix[read-write] PASSED
+tests/test_scopes.py::test_scope_matrix[read-admin] PASSED
+tests/test_scopes.py::test_scope_matrix[write-read] PASSED
+tests/test_scopes.py::test_scope_matrix[write-write] PASSED
+tests/test_scopes.py::test_scope_matrix[write-admin] PASSED
+tests/test_scopes.py::test_scope_matrix[admin-read] PASSED
+tests/test_scopes.py::test_scope_matrix[admin-write] PASSED
+tests/test_scopes.py::test_scope_matrix[admin-admin] PASSED
+tests/test_scopes.py::test_tools_list_filtered_and_annotated[read] PASSED
+tests/test_scopes.py::test_tools_list_filtered_and_annotated[write] PASSED
+tests/test_scopes.py::test_tools_list_filtered_and_annotated[admin] PASSED
+tests/test_scopes.py::test_outside_request_is_read_only_script PASSED
+tests/test_sections.py::test_heading_kinds PASSED
+tests/test_sections.py::test_not_headings PASSED
+tests/test_sections.py::test_carry_over_and_skip PASSED
+tests/test_sections.py::test_single_level_ignored_when_source_has_chapters PASSED
+tests/test_sections.py::test_unreliable_source_gets_no_sections PASSED
+tests/test_sections.py::test_embed_input PASSED
+tests/test_sections.py::test_page_before_chapter PASSED
+tests/test_worker_enrich.py::test_next_and_mentions_within_event PASSED
+tests/test_worker_enrich.py::test_next_bridges_to_previous_event PASSED
+tests/test_worker_enrich.py::test_no_next_across_gap PASSED
+tests/test_worker_enrich.py::test_noise_chunk_gets_no_mentions PASSED
+tests/test_worker_enrich.py::test_own_and_delete_events_ignored PASSED
+tests/test_worker_enrich.py::test_published_events_signed_enrich PASSED
+tests/test_worker_enrich.py::test_own_events_ignored_by_agent PASSED
+
+============================== warnings summary ===============================
+<venv>\Lib\site-packages\starlette\testclient.py:45
+  <venv>\Lib\site-packages\starlette\testclient.py:45: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================= 334 passed, 1 warning in 52.93s =======================
