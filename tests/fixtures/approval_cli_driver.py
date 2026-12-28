@@ -80,7 +80,7 @@ class Producer:
         return 0
 
 
-if mode in {"prepare", "open-legacy"}:
+if mode in {"prepare", "open-legacy", "seed-queue"}:
     from l1 import L1Store as L1
 
     if mode == "open-legacy":
@@ -88,12 +88,16 @@ if mode in {"prepare", "open-legacy"}:
         if sys.stdin.readline().strip() != "open":
             os._exit(75)
     db = L1(dbpath, 4)
-    if mode == "prepare":
+    if mode == "seed-queue":
+        with closing(db._conn):
+            print(db.pending_add(*json.loads(args[0])))
+    elif mode == "prepare":
         db.prepare_approval(int(args[0]), lambda: ("corr", "batch"),
                             lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
         # The caller receives no successful answer after durable prepare.
         os._exit(73)
-    print(json.dumps({"states": [r["status"] for r in db.pending_list(status=None)]}))
+    else:
+        print(json.dumps({"states": [r["status"] for r in db.pending_list(status=None)]}))
 else:
     kafka = ModuleType("confluent_kafka")
     kafka.Producer = Producer

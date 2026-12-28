@@ -1,9 +1,8 @@
 """Что записал агент и откат его записей (план llm-fallback, SCR-1).
 
-Внутри контейнера mcp:
-    docker compose exec -T mcp python - list --agent gemini [--since 2026-10-01] < scripts/agent_writes.py
-    docker compose exec -T mcp python - revert --agent gemini [--since ...] < scripts/agent_writes.py           # dry-run
-    docker compose exec -T mcp python - revert --agent gemini [--since ...] --apply < scripts/agent_writes.py   # ЗАПИСЬ
+В отдельном контейнере обслуживания:
+    docker compose -f docker-compose.yml -f compose.tools.yaml run --rm --no-deps -T bl-maint /tools/agent_writes.py list --agent gemini
+    Для плана используйте revert вместо list. --apply выполняет запись.
 
 list   — источники, сущности, утверждения (Neo4j, created_by), рёбра, чанки (ClickHouse);
          отдельно — созданное агентом, но потом обновлённое другим (updated_by).
@@ -15,7 +14,6 @@ revert — события удаления через шину (как kb_forget
 """
 import json
 import logging
-import os
 import sys
 import time
 import uuid
@@ -99,7 +97,10 @@ if not APPLY or not events:
     sys.exit(0)
 
 from confluent_kafka import Producer  # noqa: E402
-p = Producer({"bootstrap.servers": os.environ["KAFKA_BOOTSTRAP_SERVERS"], "acks": "all", "enable.idempotence": True})
+from common.kafka_security import kafka_bootstrap_servers, kafka_tls  # noqa: E402
+
+p = Producer({"bootstrap.servers": kafka_bootstrap_servers(), "acks": "all",
+              "enable.idempotence": True, **kafka_tls()})
 errors = []
 for ev in events:
     body = {"v": 1, "correlation_id": uuid.uuid4().hex, "batch_id": uuid.uuid4().hex,

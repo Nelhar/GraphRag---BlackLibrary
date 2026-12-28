@@ -4,6 +4,8 @@
 # approve — ЗАПИСЬ в базу (через шину): решает человек.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1   # Git Bash: сохранить /app и аргументы CLI без изменений
-cd "$(dirname "$0")/.."
-
-docker compose exec -T -w /app -e PYTHONPATH=/app mcp python - "$@" < scripts/approve.py
+: "${COMPOSE_PROJECT_NAME:?export the intended Compose project name}"
+: "${COMPOSE_FILE:?export the full Compose file list including overrides}"
+export COMPOSE_PATH_SEPARATOR=${COMPOSE_PATH_SEPARATOR:-:}
+export COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.yml}${COMPOSE_PATH_SEPARATOR}compose.tools.yaml"
+docker compose run --rm --no-deps -T bl-approve /tools/approve.py "$@"

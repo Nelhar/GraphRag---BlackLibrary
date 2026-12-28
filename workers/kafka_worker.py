@@ -15,6 +15,8 @@ from typing import Callable
 
 from confluent_kafka import Consumer, KafkaError, Producer
 
+from common.kafka_security import kafka_bootstrap_servers, kafka_tls
+
 log = logging.getLogger("worker")
 
 RETRY_DELAYS = (1, 4, 16)
@@ -59,7 +61,7 @@ class Worker:
         self,
         *,
         name: str,
-        bootstrap_servers: str,
+        bootstrap_servers: str | None = None,
         group_id: str,
         topics: list[str],
         dlq_topic: str,
@@ -75,12 +77,14 @@ class Worker:
         self.max_retries = max_retries
         self.dlq_topic = dlq_topic
 
+        bootstrap_servers = kafka_bootstrap_servers(bootstrap_servers)
         self.consumer = Consumer({
             "bootstrap.servers": bootstrap_servers,
             "group.id": group_id,
             "enable.auto.commit": False,
             "auto.offset.reset": "earliest",
             "max.poll.interval.ms": 600000,  # эмбеддинг батча на CPU может занять минуты
+            **kafka_tls(),
         })
         self.consumer.subscribe(topics)
 
@@ -89,6 +93,7 @@ class Worker:
             "compression.type": "zstd",
             "enable.idempotence": True,
             "acks": "all",
+            **kafka_tls(),
         })
 
     def _dlq(self, body: dict, error: str, attempts: int):

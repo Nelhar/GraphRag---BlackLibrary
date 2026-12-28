@@ -4,8 +4,8 @@ text и chunk_id не меняются — поэтому все рёбра гр
 переиндексация = пересчёт векторов с новым входом эмбеддера
 (title + section + text) плюс проставленный раздел.
 
-    docker compose exec -T -w /app mcp python - < scripts/reindex.py            # dry-run
-    docker compose exec -T -w /app mcp python - --apply < scripts/reindex.py    # ЗАПИСЬ
+    docker compose -f docker-compose.yml -f compose.tools.yaml run --rm --no-deps -T bl-maint /tools/reindex.py
+    Без параметров — dry-run. --apply выполняет запись.
 
 --apply — ЗАПИСЬ (инвариант 3): только по явному «да» человека и после
 свежего бэкапа. Публикует upsert-события в graphrag.ingest.v1 (ключ source_id,
@@ -17,7 +17,6 @@ ingested_at), worker-neo4j сделает идемпотентный MERGE.
 import collections
 import json
 import logging
-import os
 import sys
 import time
 import uuid
@@ -25,6 +24,7 @@ import uuid
 logging.disable(logging.CRITICAL)
 from confluent_kafka import Producer  # noqa: E402
 from db import DB  # noqa: E402
+from common.kafka_security import kafka_bootstrap_servers, kafka_tls  # noqa: E402
 from common.sections import assign_sections  # noqa: E402
 
 APPLY = "--apply" in sys.argv
@@ -72,8 +72,8 @@ if not APPLY:
     sys.exit(0)
 
 errors = []
-producer = Producer({"bootstrap.servers": os.environ["KAFKA_BOOTSTRAP_SERVERS"], "acks": "all",
-                     "enable.idempotence": True, "compression.type": "zstd"})
+producer = Producer({"bootstrap.servers": kafka_bootstrap_servers(), "acks": "all",
+                     "enable.idempotence": True, "compression.type": "zstd", **kafka_tls()})
 batch_id = "reindex-" + uuid.uuid4().hex[:12]
 sent = 0
 for src, pack, cs, secs in plan:

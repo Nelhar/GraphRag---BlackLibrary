@@ -1,6 +1,6 @@
 """Очередь подтверждений записей агентов (L1, pending_writes; SCR-2).
 
-С хоста — через обёртку (CLI читается из stdin в контейнере mcp):
+С хоста — через обёртку scripts/approve.sh:
     bash scripts/approve.sh list            # ждущие: id, агент, инструмент, возраст, превью
     bash scripts/approve.sh list --all      # решения и состояния доставки
     bash scripts/approve.sh show <id>       # заявка, состояние, ключи для сверки
@@ -23,12 +23,15 @@ import sys
 import time
 import uuid
 
-APPROVAL_CLI_PROTOCOL = "approval-cli-v1"
+APPROVAL_CLI_PROTOCOL = "approval-cli-v2"
 _PENDING_PROTOCOL = "0.2.1"
 
 
 def _publish(key: str, event: dict):
     from confluent_kafka import Producer
+
+    # Диагностика несовместимого образа не должна зависеть от Kafka-модулей.
+    from common.kafka_security import kafka_bootstrap_servers, kafka_tls
 
     acknowledged = False
 
@@ -36,8 +39,8 @@ def _publish(key: str, event: dict):
         nonlocal acknowledged
         acknowledged = err is None
 
-    p = Producer({"bootstrap.servers": os.environ["KAFKA_BOOTSTRAP_SERVERS"], "acks": "all",
-                  "enable.idempotence": True})
+    p = Producer({"bootstrap.servers": kafka_bootstrap_servers(), "acks": "all",
+                  "enable.idempotence": True, **kafka_tls()})
     p.produce("graphrag.ingest.v1", key=key.encode(), value=json.dumps(event, ensure_ascii=False).encode(),
               on_delivery=on_delivery)
     if p.flush(15) or not acknowledged:

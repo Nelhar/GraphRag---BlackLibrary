@@ -7,12 +7,25 @@ set -uo pipefail
 # тома Kafka давала ложный FAIL. На Linux/macOS переменная ни на что не влияет.
 export MSYS_NO_PATHCONV=1
 
-cd "$(dirname "$0")/.."
-[[ -f .env ]] && set -a && source .env && set +a
+SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd) || exit 1
+if [[ -z ${COMPOSE_FILE:-} ]]; then cd -- "$SCRIPT_DIR/.." || exit 1; fi
 
 FAIL=0
 ok()   { echo "  [ ok ] $1"; }
 bad()  { echo "  [FAIL] $1"; [[ -n "${2:-}" ]] && echo "         → $2"; FAIL=1; }
+km() {
+  local tool=$1
+  shift
+  docker compose run --rm --no-deps -T kafka-monitor "$tool" \
+    --bootstrap-server kafka:29092 --command-config /run/bl-kafka/client.properties "$@"
+}
+loopback_url() {
+  local binding port
+  binding=$(docker compose port "$1" "$2") || return
+  port=${binding##*:}
+  [[ $port =~ ^[0-9]+$ ]] || return 1
+  printf 'http://127.0.0.1:%s\n' "$port"
+}
 
 echo "== Контейнеры =="
 for s in kafka neo4j clickhouse ollama mcp worker-neo4j worker-clickhouse; do
@@ -23,42 +36,61 @@ for s in kafka neo4j clickhouse ollama mcp worker-neo4j worker-clickhouse; do
 done
 
 echo "== Kafka =="
-if docker compose exec -T kafka kafka-topics --bootstrap-server localhost:9092 --list >/dev/null 2>&1; then
+if topics=$(km kafka-topics --list); then
   for t in graphrag.ingest.v1 graphrag.query.neo4j.v1 graphrag.query.clickhouse.v1 graphrag.reply.v1 graphrag.dlq.v1; do
-    docker compose exec -T kafka kafka-topics --bootstrap-server localhost:9092 --list 2>/dev/null \
-      | grep -qx "$t" && ok "топик $t" || bad "топик $t отсутствует" "bash scripts/create_topics.sh"
+    grep -Fxq -- "$t" <<< "$topics" && ok "топик $t" || bad "топик $t отсутствует" "bash scripts/create_topics.sh"
   done
-  docker compose exec -T kafka kafka-topics --bootstrap-server localhost:9092 --list 2>/dev/null \
-    | grep -qx "__consumer_offsets" \
+  grep -Fxq -- "__consumer_offsets" <<< "$topics" \
     && ok "__consumer_offsets" \
     || bad "__consumer_offsets отсутствует — воркеры не смогут коммитить" \
            "README.md"
 
   # Лог должен лежать на томе, а не внутри контейнера
-  docker compose exec -T kafka test -d /var/lib/kafka/data/graphrag.ingest.v1-0 2>/dev/null \
+  docker compose exec -T kafka test -d /var/lib/kafka/data/graphrag.ingest.v1-0 \
     && ok "лог на персистентном томе" \
     || bad "данные шины не на томе" "проверь KAFKA_LOG_DIRS в compose"
 
   echo "  -- лаг консьюмеров --"
-  docker compose exec -T kafka kafka-consumer-groups --bootstrap-server localhost:9092 \
-    --describe --all-groups 2>/dev/null | awk 'NR==1||$6>0 {print "         "$0}' | head -10
+  if ! km kafka-consumer-groups --describe --all-groups \
+      | awk '/^[[:space:]]*Error:/ {print > "/dev/stderr"; failed=1; next}
+             (NR==1 || $6>0) && n<10 {print "         "$0; n++}
+             END {exit failed}'; then
+    bad "не удалось проверить лаг консьюмеров"
+  fi
 else
-  bad "Kafka не отвечает"
+  bad "не удалось получить список топиков Kafka"
+fi
+
+# Берём настройки эмбеддингов из выбранного проекта без source .env на хосте.
+if embedding_settings=$(docker compose exec -T mcp sh -c \
+    'printf "%s\n" "${EMBED_MODEL:-bge-m3}" "${EMBED_DIM:-1024}" "${EMBED_MODEL_DIGEST:-}"'); then
+  {
+    IFS= read -r EMBED_MODEL || bad "нет имени модели"
+    IFS= read -r EMBED_DIM || bad "нет размерности"
+    IFS= read -r EMBED_MODEL_DIGEST || EMBED_MODEL_DIGEST=''
+  } <<< "$embedding_settings"
+else
+  bad "не удалось прочитать настройки эмбеддингов из mcp"
+  EMBED_MODEL=${EMBED_MODEL:-bge-m3}
+  EMBED_DIM=${EMBED_DIM:-1024}
 fi
 
 echo "== Neo4j =="
-if docker compose exec -T neo4j cypher-shell -u neo4j -p "$NEO4J_PASSWORD" \
-     --format plain "RETURN 1" >/dev/null 2>&1; then
+cypher() {
+  docker compose exec -T neo4j sh -c \
+    'exec cypher-shell -u neo4j -p "${NEO4J_AUTH#*/}" --format plain "$@"' sh "$@"
+}
+if cypher "RETURN 1" >/dev/null 2>&1; then
   ok "соединение"
-  dims=$(docker compose exec -T neo4j cypher-shell -u neo4j -p "$NEO4J_PASSWORD" --format plain \
-    "SHOW INDEXES YIELD name, type WHERE type='VECTOR' RETURN count(*)" 2>/dev/null | tail -1)
+  dims=$(cypher "SHOW INDEXES YIELD name, type WHERE type='VECTOR' RETURN count(*)" 2>/dev/null | tail -1)
   [[ "$dims" == "2" ]] && ok "векторные индексы (2)" || bad "векторных индексов: ${dims:-0}, ожидалось 2" "bash scripts/init_schemas.sh"
 else
   bad "Neo4j не отвечает" "docker compose logs neo4j | tail -30"
 fi
 
 echo "== ClickHouse =="
-CH=(docker compose exec -T clickhouse clickhouse-client --user "${CLICKHOUSE_USER:-graphrag}" --password "$CLICKHOUSE_PASSWORD")
+CH=(docker compose exec -T clickhouse sh -c
+    'exec clickhouse-client --user "${CLICKHOUSE_USER:-graphrag}" --password "$CLICKHOUSE_PASSWORD" "$@"' sh)
 if "${CH[@]}" -q "SELECT 1" >/dev/null 2>&1; then
   ok "соединение"
   "${CH[@]}" -q "EXISTS TABLE graphrag.chunks" 2>/dev/null | grep -q 1 \
@@ -105,11 +137,18 @@ fi
 echo "== Отказы =="
 # DLQ в пределах retention (30 дней) и журнал отказов в L1, который переживает
 # retention. Раньше verify.sh их не смотрел — отказы копились невидимо (A12).
-dlq_offsets() { docker compose exec -T kafka kafka-get-offsets --bootstrap-server localhost:9092 \
-                  --topic graphrag.dlq.v1 "$@" 2>/dev/null | awk -F: '{s+=$3} END {print s+0}'; }
-dlq_n=$(( $(dlq_offsets) - $(dlq_offsets --time -2) ))
-echo "  сообщений в DLQ (в пределах retention): $dlq_n"
-unresolved=$(docker compose exec -T mcp python - count < scripts/failures.py 2>/dev/null | tail -1)
+dlq_offsets() {
+  km kafka-get-offsets --topic graphrag.dlq.v1 "$@" | awk -F: '
+    NF==3 && $1=="graphrag.dlq.v1" && $2~/^[0-9]+$/ && $3~/^[0-9]+$/ {s+=$3; n++; next}
+    NF {print "kafka-get-offsets: " $0 > "/dev/stderr"; invalid=1}
+    END {if (!n || invalid) exit 1; printf "%.0f\n", s}'
+}
+if latest=$(dlq_offsets) && earliest=$(dlq_offsets --time -2); then
+  echo "  сообщений в DLQ (в пределах retention): $((latest - earliest))"
+else
+  bad "не удалось прочитать смещения DLQ"
+fi
+unresolved=$(docker compose exec -T mcp python - count < "$SCRIPT_DIR/failures.py" 2>/dev/null | tail -1)
 if [[ "$unresolved" =~ ^[0-9]+$ ]]; then
   if [[ "$unresolved" -eq 0 ]]; then
     ok "неразрешённых отказов нет"
@@ -127,15 +166,19 @@ if docker compose exec -T ollama ollama list 2>/dev/null | grep -q "${EMBED_MODE
 else
   bad "модель ${EMBED_MODEL} не загружена" "docker compose exec ollama ollama pull ${EMBED_MODEL}"
 fi
-# Digest через /api/tags с хоста (порт только на 127.0.0.1). Размерность
+# Digest через /api/tags с хоста (порт выбранного Compose-проекта). Размерность
 # совпадает и у других весов bge-m3 — сверяем именно digest (инвариант 2).
 if [[ -z "${EMBED_MODEL_DIGEST:-}" ]]; then
   echo "  [warn] EMBED_MODEL_DIGEST не задан в .env — digest модели не проверяется"
 else
-  actual=$(curl -s -m 5 http://127.0.0.1:11434/api/tags | python -c "
+  actual=''
+  if url=$(loopback_url ollama 11434); then
+    actual=$(curl -fsS -m 5 "$url/api/tags" | python -c '
 import json,sys
-m='${EMBED_MODEL}'; want=m if ':' in m else m+':latest'
-print(next((x['digest'] for x in json.load(sys.stdin)['models'] if x['name'] in (m,want)), ''))" 2>/dev/null)
+model=sys.argv[1]
+want=model if ":" in model else model+":latest"
+print(next((x["digest"] for x in json.load(sys.stdin)["models"] if x["name"] in (model,want)), ""))' "$EMBED_MODEL") || actual=''
+  fi
   if [[ "$actual" == "$EMBED_MODEL_DIGEST" ]]; then
     ok "digest модели ${EMBED_MODEL} = EMBED_MODEL_DIGEST"
   else
@@ -151,11 +194,11 @@ else
 fi
 
 echo "== MCP =="
-if curl -sf localhost:8765/health >/dev/null 2>&1; then
+if url=$(loopback_url mcp 8765) && health=$(curl -fsS -m 5 "$url/health"); then
   ok "сервер отвечает"
-  curl -s localhost:8765/health | head -c 400; echo
+  printf '%.400s\n' "$health"
 else
-  bad "MCP не отвечает на localhost:8765" "docker compose logs mcp | tail -30"
+  bad "MCP не отвечает на опубликованном порту" "docker compose logs mcp | tail -30"
 fi
 
 echo "== Диск =="

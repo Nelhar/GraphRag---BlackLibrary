@@ -19,6 +19,8 @@ from typing import Callable
 
 from confluent_kafka import Consumer, Producer
 
+from common.kafka_security import kafka_bootstrap_servers, kafka_tls
+
 log = logging.getLogger("query_responder")
 
 
@@ -51,20 +53,22 @@ def is_expired(ev: dict, now: float | None = None) -> bool:
 def run(
     *,
     backend: str,
-    bootstrap_servers: str,
+    bootstrap_servers: str | None = None,
     group_id: str,
     topic: str,
     default_reply_topic: str,
     handle: Callable[[dict], list[dict]],
 ):
+    bootstrap_servers = kafka_bootstrap_servers(bootstrap_servers)
     consumer = Consumer({
         "bootstrap.servers": bootstrap_servers,
         "group.id": group_id,
         "enable.auto.commit": True,
         "auto.offset.reset": "latest",
+        **kafka_tls(),
     })
     consumer.subscribe([topic])
-    producer = Producer({"bootstrap.servers": bootstrap_servers, "acks": "all"})
+    producer = Producer({"bootstrap.servers": bootstrap_servers, "acks": "all", **kafka_tls()})
 
     concurrency = int(os.environ.get("QUERY_CONCURRENCY", "4"))
     pool = ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix=f"q-{backend}")
@@ -92,7 +96,7 @@ def run(
                     "backend": backend, "status": "error", "error": str(exc)[:300], "items": [],
                 }
             producer.produce(
-                ev.get("reply_to") or default_reply_topic,
+                default_reply_topic,  # The requester cannot redirect replies to the worker's DLQ.
                 key=correlation_id.encode(),
                 value=json.dumps(reply, ensure_ascii=False).encode(),
             )

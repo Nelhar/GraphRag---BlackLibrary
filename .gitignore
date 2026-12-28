@@ -19,6 +19,11 @@ __pycache__/
 *.bak
 *.pem
 *.key
+*.p12
+*.jks
+.kafka-pki/
+client.properties
+passwords.properties
 *.zip
 *.tar*
 *.gz

@@ -11,7 +11,6 @@
 """
 import argparse
 import json
-import os
 import sys
 import uuid
 from pathlib import Path
@@ -20,6 +19,7 @@ from datetime import datetime, timezone
 # make_id/normalize — единственная реализация в common/ids.py (инвариант 4, T3.1).
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common.ids import make_id, normalize  # noqa: E402
+from common.kafka_security import kafka_bootstrap_servers, kafka_tls  # noqa: E402
 
 
 def validate(ev: dict, lineno: int, pack: str) -> dict:
@@ -73,8 +73,7 @@ def main() -> int:
     ap.add_argument("--pack", default="solution-architecture")
     ap.add_argument("--dry-run", action="store_true",
                     help="валидировать и показать сводку, ничего не публикуя")
-    ap.add_argument("--bootstrap", default=os.environ.get(
-        "KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"))
+    ap.add_argument("--bootstrap", default=kafka_bootstrap_servers())
     args = ap.parse_args()
 
     batch_id = uuid.uuid4().hex
@@ -116,6 +115,7 @@ def main() -> int:
         "compression.type": "zstd",
         "enable.idempotence": True,   # без этого ретраи брокера дают дубли в топике
         "acks": "all",
+        **kafka_tls(),
     })
 
     def on_delivery(err, msg):

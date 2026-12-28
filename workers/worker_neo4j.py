@@ -17,6 +17,7 @@ import time
 from neo4j import GraphDatabase
 
 from common.embeddings import Embedder, check_model_digest
+from common.kafka_security import kafka_bootstrap_servers, kafka_tls
 from common.provenance import is_rel_type
 from kafka_worker import Worker, segment_ops
 import query_responder
@@ -304,7 +305,7 @@ def process_batch(events: list[dict]) -> None:
 @functools.cache
 def _dlq_producer():
     from confluent_kafka import Producer
-    return Producer({"bootstrap.servers": os.environ["KAFKA_BOOTSTRAP_SERVERS"], "acks": "all"})
+    return Producer({"bootstrap.servers": kafka_bootstrap_servers(), "acks": "all", **kafka_tls()})
 
 
 _FAILURE_TEXT = {
@@ -352,7 +353,6 @@ if __name__ == "__main__":
         target=query_responder.run,
         kwargs=dict(
             backend="neo4j",
-            bootstrap_servers=os.environ["KAFKA_BOOTSTRAP_SERVERS"],
             group_id="graphrag-neo4j-query",
             topic="graphrag.query.neo4j.v1",
             default_reply_topic="graphrag.reply.v1",
@@ -363,7 +363,6 @@ if __name__ == "__main__":
 
     Worker(
         name="neo4j",
-        bootstrap_servers=os.environ["KAFKA_BOOTSTRAP_SERVERS"],
         group_id="graphrag-neo4j",
         topics=["graphrag.ingest.v1"],
         dlq_topic="graphrag.dlq.v1",

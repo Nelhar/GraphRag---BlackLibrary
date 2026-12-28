@@ -74,7 +74,7 @@ CREATE TABLE IF NOT EXISTS approval_jobs (
 );
 """
 
-APPROVAL_CLI_PROTOCOL = "approval-cli-v1"
+APPROVAL_CLI_PROTOCOL = "approval-cli-v2"
 _PENDING_PROTOCOL = "0.2.1"
 PENDING_TTL_HOURS = 24
 _EXPIRES = f"datetime(created_at, '+{PENDING_TTL_HOURS} hours')"

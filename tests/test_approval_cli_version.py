@@ -8,12 +8,13 @@ import pytest
 from l1 import L1Store as L1
 
 from test_approval_cli import DRIVER, LINK, Cli, failure, success
-from test_approval_delivery import LEDGER, WAIT, enqueue, expected, job_for, ledger_snapshot, sql
+from test_approval_delivery import AGENT, CLAIM, EVENT, KEY, LEDGER, WAIT, enqueue, expected, job_for, ledger_snapshot, sql
 
 ROOT = DRIVER.parents[2]
-REVISIONS = ("e9102c2", "e2d9448")
+V1 = "df5142b"
+REVISIONS = ("e9102c2", "e2d9448", V1)
 WORKTREE = "worktree"
-CLI_PROTOCOLS = {"e2d9448": "approval 0.2.1", WORKTREE: "approval-cli-v1"}
+CLI_PROTOCOLS = {"e2d9448": "approval 0.2.1", V1: "approval-cli-v1", WORKTREE: "approval-cli-v2"}
 PAIRS = [(revision, WORKTREE) for revision in REVISIONS] + [(WORKTREE, revision) for revision in REVISIONS]
 DIAGNOSTICS = ("list", "show", "count", "count-stale")
 COMMANDS = ("approve", "reject", *DIAGNOSTICS)
@@ -47,18 +48,25 @@ def historical(tmp_path_factory):
 @pytest.fixture(scope="module")
 def partial_images(tmp_path_factory, historical):
     images = {}
-    for base_revision, base in historical.items():
+    roots = {**historical, WORKTREE: ROOT}
+    for base_revision, base in roots.items():
+        overlay = historical[V1] if base_revision == WORKTREE else ROOT
         for updated in UPDATABLE:
             image = tmp_path_factory.mktemp(f"{base_revision}-only-{updated}")
-            for source in SOURCES:
-                if source == "scripts/approve.py":
-                    continue  # CLI comes independently from its own source tree.
-                origin = ROOT if source == f"mcp/{updated}.py" else base
-                target = image / source
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes((origin / source).read_bytes())
+            copy_image(image, base, overlay=overlay, updated=updated)
             images[base_revision, updated] = image
     return images
+
+
+def copy_image(image, base, *, overlay=None, updated=None):
+    for source in (*SOURCES[1:], "common/kafka_security.py"):
+        origin = overlay if source == f"mcp/{updated}.py" else base
+        file = origin / source
+        if source == "common/kafka_security.py" and not file.exists():
+            continue  # The historical images do not contain this helper.
+        target = image / source
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(file.read_bytes())
 
 
 class VersionCli(Cli):
@@ -70,9 +78,9 @@ class VersionCli(Cli):
         self.module_root = module_root
         self.opened = self.log.with_name(self.log.name + ".sqlite-opened")
 
-    def run(self, *args, mode="ack"):
+    def run(self, *args, mode="ack", audit_log=None):
         command = [sys.executable, "-I", "-B", "-X", "utf8", str(DRIVER), mode,
-                   self.path, str(self.log), "--sources", str(self.script),
+                   self.path, str(audit_log or self.log), "--sources", str(self.script),
                    str(self.module_root), *map(str, args)]
         return subprocess.run(command, cwd=self.cwd,
                               capture_output=True, text=True, encoding="utf-8",
@@ -171,12 +179,7 @@ def test_t13_version_missing_agents_is_not_protocol_refusal(tmp_path, historical
     roots = {**historical, WORKTREE: ROOT}
     image = tmp_path / "incomplete-image"
     base = historical["e2d9448"] if cli_version == WORKTREE else ROOT
-    for source in SOURCES:
-        if source == "scripts/approve.py":
-            continue
-        target = image / source
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes((base / source).read_bytes())
+    copy_image(image, base)
     (image / "mcp/agents.py").unlink()
 
     cli = VersionCli(tmp_path, roots[cli_version], image, cli_version=cli_version)
@@ -189,6 +192,24 @@ def test_t13_version_missing_agents_is_not_protocol_refusal(tmp_path, historical
     else:
         assert result.stderr.rstrip() == "невозможно загрузить модули approval/l1; проверьте образ MCP"
     with pytest.raises(AssertionError, match="unexpected incompatibility diagnostic"):
+        assert_refused_without_effect(cli, result, before)
+
+
+def test_t13_version_correct_diagnostic_after_sqlite_open_is_not_a_safe_refusal(tmp_path, historical):
+    image = tmp_path / "opening-image"
+    copy_image(image, historical["e2d9448"])
+    agents = image / "mcp/agents.py"
+    with agents.open("ab") as source:
+        source.write(b"\nimport os, sqlite3\nsqlite3.connect(os.environ['SQLITE_PATH']).close()\n")
+    cli = VersionCli(tmp_path, historical[V1], image, cli_version=V1)
+    legacy_queue(cli.path)
+    before = snapshot(cli.path)
+    result = cli.run("list")
+    assert result.returncode != 0 and not result.stdout
+    assert result.stderr.rstrip() == f"несовместимые CLI и образ MCP: требуется протокол {CLI_PROTOCOLS[V1]}"
+    assert not cli.records() and snapshot(cli.path) == before
+    assert cli.opened.exists()
+    with pytest.raises(AssertionError, match="sqlite_opened"):
         assert_refused_without_effect(cli, result, before)
 
 
@@ -210,8 +231,10 @@ def test_t13_version_mixed_diagnostic_does_not_migrate_legacy_schema(
     check_command_refused(cli, command, legacy_queue)
 
 
-@pytest.mark.parametrize("cli_version", (*REVISIONS, WORKTREE))
-@pytest.mark.parametrize("base_revision", REVISIONS)
+@pytest.mark.parametrize("cli_version,base_revision", [
+    *((cli, base) for cli in (*REVISIONS, WORKTREE) for base in REVISIONS),
+    (V1, WORKTREE), (WORKTREE, WORKTREE),
+])
 @pytest.mark.parametrize("updated", UPDATABLE, ids=lambda name: f"only-{name}")
 @pytest.mark.parametrize("command,queue", [*((cmd, modern_queue) for cmd in COMMANDS),
                                           *((cmd, legacy_queue) for cmd in DIAGNOSTICS)])
@@ -227,9 +250,18 @@ def test_t13_version_partial_update_refuses_before_sqlite(
     ("callback-error", "unknown", ["sent", "error"]),
     ("no-callback", "unknown", ["sent"]),
 ])
-def test_t13_version_current_pair_callback(tmp_path, mode, state, transport):
-    cli = VersionCli(tmp_path, ROOT, ROOT, cli_version=WORKTREE)
-    pid = enqueue(L1(cli.path, 4))
+@pytest.mark.parametrize("version", (V1, WORKTREE))
+def test_t13_version_matching_pair_accepts_v1_queue(tmp_path, historical, version, mode, state, transport):
+    root = ROOT if version == WORKTREE else historical[V1]
+    cli = VersionCli(tmp_path, root, root, cli_version=version)
+    writer = VersionCli(tmp_path, historical[V1], historical[V1], cli_version=V1)
+    seeded = writer.run(json.dumps([AGENT, CLAIM, KEY, EVENT, LEDGER, "preview"]),
+                        mode="seed-queue", audit_log=tmp_path / "seed-audit")
+    assert seeded.returncode == 0, seeded.stderr
+    pid = int(seeded.stdout)
+    assert sql(cli.path, "SELECT status, approval_protocol FROM pending_writes WHERE id=?", (pid,)) == [
+        ("pending", "0.2.1"),
+    ]
     result = cli.run("approve", pid, mode=mode)
     assert cli.opened.exists()
     job = job_for(L1(cli.path, 4), pid, state)

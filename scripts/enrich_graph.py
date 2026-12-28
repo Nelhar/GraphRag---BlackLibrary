@@ -1,5 +1,5 @@
 """Обогащение графа: приводит граф к scripts/data/graph_v2.yaml и строит
-системные рёбра. Запуск — через scripts/enrich.sh (внутри контейнера mcp).
+системные рёбра. Запуск — через scripts/enrich.sh (сервис bl-maint).
 
     plan   — посчитать и показать, ничего не публикуя (по умолчанию)
     apply  — опубликовать изменения в graphrag.ingest.v1
@@ -17,8 +17,9 @@
 в Neo4j. Все события — с одним ключом, то есть в одну партицию и строго по
 порядку: сущности раньше рёбер к ним, удаление старых id — после создания новых.
 
+Repack выполняется только после ACK всех сообщений этой партии, если они есть.
 Системные рёбра пересчитываются целиком: чего нет в новом расчёте — удаляется.
-Повторный запуск идемпотентен.
+При частичном результате сверить batch_id, не повторять вслепую.
 """
 import argparse
 import json
@@ -38,11 +39,12 @@ from neo4j import GraphDatabase
 
 from common.enrich import (REL_BATCH, entity_matcher, load_packs, plan_entities,  # noqa: F401
                            plan_mentions, plan_next)
+from common.kafka_security import kafka_bootstrap_servers, kafka_tls
 
 KEY = "graph-enrich"
 TOPIC = "graphrag.ingest.v1"
 SYSTEM_RELS = ("MENTIONS", "NEXT", "ABOUT", "SUPPORTED_BY", "SIMILAR_TO")
-ENRICH_STATE = os.environ.get("ENRICH_STATE", "/data/enrich_state.json")  # том sqlite_data контейнера mcp
+ENRICH_STATE = os.environ.get("ENRICH_STATE", "/data/enrich_state.json")  # общий том sqlite_data
 
 # Пороги (bge-m3, cosine). Подобраны по распределению в plan; менять вместе.
 ABOUT_SIM = 0.72          # утверждение ↔ сущность, если имя в тексте не встретилось
@@ -272,21 +274,33 @@ def rel_events(pairs, drop):
     return ev
 
 
-def publish(events, bootstrap):
+def publish(events, bootstrap=None):
     batch_id = uuid.uuid4().hex
-    p = Producer({"bootstrap.servers": bootstrap, "compression.type": "zstd",
-                  "enable.idempotence": True, "acks": "all", "message.max.bytes": 900000})
-    fails = []
-    for ev in events:
-        body = {"v": 1, "correlation_id": uuid.uuid4().hex, "batch_id": batch_id,
-                "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "op": ev.pop("op", "upsert"), "origin": "llm", "agent": "script", **ev}
-        p.produce(TOPIC, key=KEY.encode(), value=json.dumps(body, ensure_ascii=False).encode(),
-                  callback=lambda err, _m: err and fails.append(str(err)))
-        p.poll(0)
-    left = p.flush(60)
-    if left or fails:
-        raise SystemExit(f"не доставлено {left}, ошибок {len(fails)}: {fails[:3]}")
+    acknowledged = set()
+    failed = set()
+
+    def on_delivery(err, _msg, index):
+        (acknowledged if err is None else failed).add(index)
+
+    try:
+        p = Producer({"bootstrap.servers": kafka_bootstrap_servers(bootstrap), "compression.type": "zstd",
+                      "enable.idempotence": True, "acks": "all", "message.max.bytes": 900000,
+                      **kafka_tls()})
+        log(f"Kafka: отправка {len(events)} событий, batch_id={batch_id}")
+        for i, ev in enumerate(events):
+            body = {"v": 1, "correlation_id": uuid.uuid4().hex, "batch_id": batch_id,
+                    "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "op": "upsert", "origin": "llm", "agent": "script", **ev}
+            p.produce(TOPIC, key=KEY.encode(), value=json.dumps(body, ensure_ascii=False).encode(),
+                      callback=lambda err, msg, index=i: on_delivery(err, msg, index))
+            p.poll(0)
+        left = p.flush(60)
+    except Exception as exc:
+        raise SystemExit(f"Kafka: {type(exc).__name__}, ACK {len(acknowledged)}/{len(events)}, batch_id={batch_id}; "
+                         "ClickHouse не изменён. Сверьте партию перед повтором.") from exc
+    if left != 0 or failed or len(acknowledged) != len(events):
+        raise SystemExit(f"Kafka: ACK {len(acknowledged)}/{len(events)}, ошибок {len(failed)}, осталось {left}, "
+                         f"batch_id={batch_id}; ClickHouse не изменён. Сверьте партию перед повтором.")
     return batch_id
 
 
@@ -393,11 +407,11 @@ def main():
     print(json.dumps(summary, ensure_ascii=False, indent=1))
 
     if args.mode == "apply":
+        if events:
+            bid = publish(events)
+            log(f"Kafka: подтверждено {len(events)} событий, batch_id={bid}")
         if moves:
             apply_repack(ch, moves)
-        if events:
-            bid = publish(events, os.environ["KAFKA_BOOTSTRAP_SERVERS"])
-            log(f"опубликовано {len(events)} событий, batch_id={bid}")
         # Отметка «граф согласован с корпусом по состоянию на»: verify.sh считает
         # чанки новее неё — для них SIMILAR_TO/ABOUT/SUPPORTED_BY ещё не пересчитаны
         # (worker-enrich строит только NEXT и MENTIONS, T3.2).

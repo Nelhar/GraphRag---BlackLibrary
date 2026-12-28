@@ -9,7 +9,7 @@ import sqlite3
 from agents import Agent
 
 APPROVE_CMD = "bash scripts/approve.sh approve {id}"
-APPROVAL_CLI_PROTOCOL = "approval-cli-v1"
+APPROVAL_CLI_PROTOCOL = "approval-cli-v2"
 
 
 class Rejected(PermissionError):

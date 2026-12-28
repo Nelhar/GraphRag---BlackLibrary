@@ -28,6 +28,7 @@ from confluent_kafka import Producer
 from neo4j import GraphDatabase
 
 from common.enrich import load_packs, plan_entities, plan_mentions, plan_next
+from common.kafka_security import kafka_bootstrap_servers, kafka_tls
 from common.quality import classify
 from kafka_worker import Worker
 
@@ -47,8 +48,8 @@ def driver():
 
 @functools.cache
 def producer():
-    return Producer({"bootstrap.servers": os.environ["KAFKA_BOOTSTRAP_SERVERS"], "acks": "all",
-                     "enable.idempotence": True, "compression.type": "zstd"})
+    return Producer({"bootstrap.servers": kafka_bootstrap_servers(), "acks": "all",
+                     "enable.idempotence": True, "compression.type": "zstd", **kafka_tls()})
 
 
 _target: dict = {}
@@ -153,7 +154,6 @@ if __name__ == "__main__":
     target(force=True)
     Worker(
         name="enrich",
-        bootstrap_servers=os.environ["KAFKA_BOOTSTRAP_SERVERS"],
         group_id="graphrag-enrich",
         topics=[TOPIC],
         dlq_topic="graphrag.dlq.v1",

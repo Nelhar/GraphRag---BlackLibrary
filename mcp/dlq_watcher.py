@@ -7,6 +7,8 @@ import threading
 
 from confluent_kafka import Consumer
 
+from common.kafka_security import kafka_bootstrap_servers, kafka_tls
+
 log = logging.getLogger("mcp.dlq")
 
 
@@ -28,12 +30,13 @@ def summarize(payload: dict) -> str:
     }, ensure_ascii=False)
 
 
-def run(*, bootstrap_servers: str, topic: str, l1):
+def run(*, bootstrap_servers: str | None = None, topic: str, l1):
     consumer = Consumer({
-        "bootstrap.servers": bootstrap_servers,
+        "bootstrap.servers": kafka_bootstrap_servers(bootstrap_servers),
         "group.id": "graphrag-mcp-dlq",
         "enable.auto.commit": True,
         "auto.offset.reset": "earliest",
+        **kafka_tls(),
     })
     consumer.subscribe([topic])
     log.info("dlq watcher started")

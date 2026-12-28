@@ -12,6 +12,8 @@ from concurrent.futures import ThreadPoolExecutor, wait
 
 from confluent_kafka import Consumer, Producer
 
+from common.kafka_security import kafka_bootstrap_servers, kafka_tls
+
 log = logging.getLogger("mcp.orchestrator")
 
 _TOPICS_BY_OP = {
@@ -41,7 +43,7 @@ def weight_for(item: dict) -> float:
 
 
 class Orchestrator:
-    def __init__(self, *, bootstrap_servers: str, reply_topic: str, query_timeout_ms: int,
+    def __init__(self, *, bootstrap_servers: str | None = None, reply_topic: str, query_timeout_ms: int,
                  direct: dict | None = None, read_mode: str = "auto"):
         # Чтение без Kafka (T3.3, аудит A9). direct = {backend: fn(event) -> items} —
         # те же common/read_*.handle_query, что у воркеров. read_mode:
@@ -57,11 +59,13 @@ class Orchestrator:
         self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="direct")
         self.reply_topic = reply_topic
         self.query_timeout_ms = query_timeout_ms
+        bootstrap_servers = kafka_bootstrap_servers(bootstrap_servers)
         self.producer = Producer({
             "bootstrap.servers": bootstrap_servers,
             "acks": "all",
             "enable.idempotence": True,
             "compression.type": "zstd",
+            **kafka_tls(),
         })
         self._pending: dict[str, dict] = {}
         self._lock = threading.Lock()
@@ -77,6 +81,7 @@ class Orchestrator:
             "group.id": f"graphrag-mcp-reply-{uuid.uuid4().hex[:8]}",
             "enable.auto.commit": False,
             "auto.offset.reset": "latest",
+            **kafka_tls(),
         })
         # Пока консьюмеру не назначена партиция, ответы веток теряются: первые
         # запросы после рестарта выглядели бы как degraded. query() ждёт этого.
