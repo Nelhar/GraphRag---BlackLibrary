@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, wait
+from threading import RLock
 
 from confluent_kafka import Consumer, Producer
 
@@ -43,6 +44,10 @@ def weight_for(item: dict) -> float:
 
 
 class Orchestrator:
+    # HybridFetch включает этот режим только на выделенном экземпляре.
+    _strict_lab_fetch = False
+    _isolated_reads = False
+
     def __init__(self, *, bootstrap_servers: str | None = None, reply_topic: str, query_timeout_ms: int,
                  direct: dict | None = None, read_mode: str = "auto"):
         # Чтение без Kafka (T3.3, аудит A9). direct = {backend: fn(event) -> items} —
@@ -86,10 +91,27 @@ class Orchestrator:
         # Пока консьюмеру не назначена партиция, ответы веток теряются: первые
         # запросы после рестарта выглядели бы как degraded. query() ждёт этого.
         self._ready = threading.Event()
-        self._consumer.subscribe([reply_topic], on_assign=lambda _c, _p: self._ready.set())
+        if self._isolated_reads:
+            self._assignment_lock = RLock()
+            self._consumer.subscribe([reply_topic], on_assign=self._on_reply_assigned,
+                                     on_revoke=self._on_reply_unassigned, on_lost=self._on_reply_unassigned)
+        else:
+            self._consumer.subscribe([reply_topic], on_assign=lambda _c, _p: self._ready.set())
         self._stop = False
         self._thread = threading.Thread(target=self._consume_loop, daemon=True)
         self._thread.start()
+
+    def _on_reply_assigned(self, consumer, partitions):
+        with self._assignment_lock:
+            self._ready.clear()
+            if partitions:
+                # Устанавливаем флаг после назначения, не до автоприсвоения librdkafka.
+                consumer.assign(partitions)
+                self._ready.set()
+
+    def _on_reply_unassigned(self, _consumer, _partitions):
+        with self._assignment_lock:
+            self._ready.clear()
 
     def _consume_loop(self):
         while not self._stop:
@@ -97,8 +119,9 @@ class Orchestrator:
             if msg is None or msg.error():
                 continue
             try:
-                reply = json.loads(msg.value())
-            except (ValueError, TypeError):
+                raw = msg.value()
+                reply = json.loads(raw)
+            except (ValueError, TypeError, RecursionError):
                 continue
             if not isinstance(reply, dict) or not isinstance(reply.get("correlation_id"), str):
                 continue
@@ -110,6 +133,20 @@ class Orchestrator:
                 backend = reply.get("backend")
                 if backend not in slot["expected"] or any(r["backend"] == backend for r in slot["replies"]):
                     continue
+                deadline = slot.get("deadline")
+                if deadline is not None:
+                    # Строгость определяется запросом, а не моментом старта потока.
+                    from common.hybrid_read_lab import _unique_object
+
+                    try:
+                        reply = json.loads(raw, object_pairs_hook=_unique_object)
+                    except (ValueError, RecursionError):
+                        continue  # Не засчитываем кадр; ветвь ещё может прислать ответ.
+                    status = reply.get("status")
+                    if status != "error" and (status != "ok" or type(reply.get("items")) is not list):
+                        continue  # Не занимаем место ответа повреждённым кадром.
+                    if time.monotonic() >= deadline:
+                        continue
                 slot["replies"].append(reply)
                 if len(slot["replies"]) >= len(slot["expected"]):
                     slot["event"].set()
@@ -160,7 +197,10 @@ class Orchestrator:
             if not f.done():
                 degraded.append(b)
             elif f.exception() is not None:
-                log.warning("direct branch error backend=%s error=%s", b, f.exception())
+                if self._isolated_reads:
+                    log.warning("direct branch error backend=%s", b)
+                else:
+                    log.warning("direct branch error backend=%s error=%s", b, f.exception())
                 degraded.append(b)
             else:
                 items.extend(f.result() or [])
@@ -172,7 +212,10 @@ class Orchestrator:
     def _query_kafka(self, op: str, fields: dict) -> dict:
         topics = _TOPICS_BY_OP[op]
         correlation_id = uuid.uuid4().hex
+        strict_fetch = op == "fetch" and self._strict_lab_fetch
         if not self._ready.wait(15):
+            if strict_fetch:
+                raise TimeoutError("Чтение временно недоступно")
             log.warning("reply-консьюмер без партиции 15с — ответы веток могут потеряться")
 
         event = {
@@ -183,17 +226,37 @@ class Orchestrator:
 
         slot = {"event": threading.Event(), "replies": [], "expected": [_backend_of(t) for t in topics]}
         with self._lock:
+            if strict_fetch:
+                if not self._ready.is_set():
+                    raise TimeoutError("Чтение временно недоступно")
+                t0 = time.monotonic()
+                slot["deadline"] = t0 + self.query_timeout_ms / 1000
             self._pending[correlation_id] = slot
 
-        t0 = time.monotonic()
+        if not strict_fetch:
+            t0 = time.monotonic()
         try:
-            payload = json.dumps(event, ensure_ascii=False).encode()
+            payload = json.dumps(event, ensure_ascii=False, allow_nan=not self._isolated_reads).encode()
+            key = correlation_id.encode()
             for topic in topics:
-                self.producer.produce(topic, key=correlation_id.encode(), value=payload)
+                if strict_fetch and self._isolated_reads:
+                    # Отзыв и enqueue упорядочены одним замком; ожидание/flush — вне него.
+                    with self._assignment_lock:
+                        if not self._ready.is_set():
+                            raise TimeoutError("Чтение временно недоступно")
+                        self.producer.produce(topic, key=key, value=payload)
+                else:
+                    self.producer.produce(topic, key=key, value=payload)
             budget = self.query_timeout_ms / 1000
             self.producer.flush(min(2, budget))
-            slot["event"].wait(max(0, budget - (time.monotonic() - t0)))
+            remaining = (slot["deadline"] - time.monotonic() if strict_fetch
+                         else budget - (time.monotonic() - t0))
+            slot["event"].wait(max(0, remaining))
             took_ms = int((time.monotonic() - t0) * 1000)
+        except Exception:
+            if not self._isolated_reads:
+                raise
+            raise RuntimeError("Чтение временно недоступно") from None
         finally:
             with self._lock:
                 replies = self._pending.pop(correlation_id)["replies"]
@@ -203,8 +266,11 @@ class Orchestrator:
         degraded = sorted(expected_backends - answered)
         for r in replies:
             if r.get("status") == "error":
-                log.warning("branch error backend=%s correlation_id=%s error=%s",
-                            r.get("backend"), correlation_id, r.get("error"))
+                if self._isolated_reads:
+                    log.warning("branch error backend=%s correlation_id=%s", r["backend"], correlation_id)
+                else:
+                    log.warning("branch error backend=%s correlation_id=%s error=%s",
+                                r["backend"], correlation_id, r.get("error"))
 
         items = []
         for r in replies:

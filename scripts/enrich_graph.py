@@ -227,7 +227,14 @@ def plan_repack(ch, spec, sources):
     return moves
 
 
+def _check_repack_authority(moves):
+    # A direct ClickHouse DELETE cannot be authorized by an ingest signature.
+    if moves:
+        raise SystemExit('repack disabled: direct deletion outside the projection fence')
+
+
 def apply_repack(ch, moves):
+    _check_repack_authority(moves)
     cols = "chunk_id, source_id, source_uri, title, author, pack, modality, lang, chunk_index, text, embedding, ingested_at, quality, section, created_by"
     for sid, old, new, n, key in moves:
         ch.command(
@@ -275,6 +282,9 @@ def rel_events(pairs, drop):
 
 
 def publish(events, bootstrap=None):
+    from common.destructive import is_destructive
+    if any(is_destructive(event) or 'delete_signature' in event for event in events):
+        raise ValueError('destructive maintenance requires operator review; nothing published')
     batch_id = uuid.uuid4().hex
     acknowledged = set()
     failed = set()
@@ -407,6 +417,7 @@ def main():
     print(json.dumps(summary, ensure_ascii=False, indent=1))
 
     if args.mode == "apply":
+        _check_repack_authority(moves)
         if events:
             bid = publish(events)
             log(f"Kafka: подтверждено {len(events)} событий, batch_id={bid}")

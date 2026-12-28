@@ -25,7 +25,6 @@ from collections import OrderedDict
 
 import yaml
 from confluent_kafka import Producer
-from neo4j import GraphDatabase
 
 from common.enrich import load_packs, plan_entities, plan_mentions, plan_next
 from common.kafka_security import kafka_bootstrap_servers, kafka_tls
@@ -38,12 +37,25 @@ log = logging.getLogger("worker.enrich")
 TOPIC = "graphrag.ingest.v1"
 TARGET_TTL_S = int(os.environ.get("ENRICH_TARGET_TTL_S", "300"))
 RECENT_SOURCES = 64          # сколько источников помнить для границ NEXT
+_ISOLATED = os.environ.get("BL_PERSONAL_ISOLATED") == "1"
 
 
 @functools.cache
 def driver():
+    if _ISOLATED:
+        raise RuntimeError("в изолированном режиме прямое чтение Neo4j запрещено")
+    from neo4j import GraphDatabase
+
     return GraphDatabase.driver(
         os.environ["NEO4J_URI"], auth=(os.environ.get("NEO4J_USER", "neo4j"), os.environ["NEO4J_PASSWORD"]))
+
+
+@functools.cache
+def _read_client():
+    from common import isolated_ipc
+
+    timeout = int(os.environ.get("QUERY_TIMEOUT_MS", "5000")) / 1000
+    return isolated_ipc.Client("read-enrich", timeout=timeout)
 
 
 @functools.cache
@@ -66,16 +78,24 @@ def target(force: bool = False) -> dict:
     with open(os.environ.get("ENRICH_SPEC", "/spec/graph_v2.yaml"), encoding="utf-8") as stream:
         spec = yaml.safe_load(stream)
     packs = load_packs(os.environ.get("PACKS_DIR", "/packs"))
-    with driver().session() as s:
-        entities = s.run(
-            "MATCH (e:Entity) OPTIONAL MATCH (src:Source)-[:MENTIONS]->(e) "
-            "RETURN e.id AS id, e.name AS name, e.pack AS pack, e.kind AS kind, "
-            "e.aliases AS aliases, e.summary AS summary, collect(src.id) AS sources").data()
-        ent_edges = s.run(
-            "MATCH (a:Entity)-[r]->(b:Entity) WHERE NOT type(r) IN "
-            "['MENTIONS','NEXT','ABOUT','SUPPORTED_BY','SIMILAR_TO'] "
-            "RETURN a.id AS from, type(r) AS rel, b.id AS to").data()
-        sources = s.run("MATCH (s:Source) RETURN s.id AS id, s.title AS title").data()
+    if _ISOLATED:
+        snapshot = _read_client().call("target_snapshot", {})
+        fields = ("entities", "entity_edges", "sources")
+        if (type(snapshot) is not dict or snapshot.keys() != set(fields)
+                or any(type(snapshot[key]) is not list for key in fields)):
+            raise RuntimeError("некорректный снимок обогащения")
+        entities, ent_edges, sources = (snapshot[key] for key in fields)
+    else:
+        with driver().session() as s:
+            entities = s.run(
+                "MATCH (e:Entity) OPTIONAL MATCH (src:Source)-[:MENTIONS]->(e) "
+                "RETURN e.id AS id, e.name AS name, e.pack AS pack, e.kind AS kind, "
+                "e.aliases AS aliases, e.summary AS summary, collect(src.id) AS sources").data()
+            ent_edges = s.run(
+                "MATCH (a:Entity)-[r]->(b:Entity) WHERE NOT type(r) IN "
+                "['MENTIONS','NEXT','ABOUT','SUPPORTED_BY','SIMILAR_TO'] "
+                "RETURN a.id AS from, type(r) AS rel, b.id AS to").data()
+            sources = s.run("MATCH (s:Source) RETURN s.id AS id, s.title AS title").data()
     src_by_key = {}
     for key, sp in spec["sources"].items():
         m = [x for x in sources if sp["title"] in (x["title"] or "")]
@@ -95,7 +115,16 @@ def target(force: bool = False) -> dict:
 
 def _neighbours(source_id: str, indices: list[int]) -> dict[int, str]:
     known = dict(_recent.get(source_id, {}))
-    want = [i for i in (min(indices) - 1, max(indices) + 1) if i >= 0 and i not in known]
+    first, last = min(indices), max(indices)
+    if _ISOLATED:
+        bounds = [first] if first == last else [first, last]
+        remote = _read_client().call("chunk_neighbors", {"source_id": source_id, "indices": bounds})
+        if type(remote) is not dict or remote.keys() - {first - 1, last + 1}:
+            raise RuntimeError("некорректные границы чанков")
+        # Проекция может отставать от событий, уже увиденных этим воркером.
+        return {**remote, **known}
+
+    want = [i for i in (first - 1, last + 1) if i >= 0 and i not in known]
     if want:
         with driver().session() as s:
             for r in s.run("MATCH (c:Chunk {source_id: $sid}) WHERE c.index IN $idx "
@@ -127,17 +156,32 @@ def edges_for(ev: dict) -> list[dict]:
     return out
 
 
-def process_batch(events: list[dict]) -> None:
-    if any(ev.get("entities") for ev in events):
-        target(force=True)       # новые сущности — новые матчеры
-    errors = []
-    published = 0
+def _plan_batch(events: list[dict]):
     for ev in events:
         if ev.get("origin") == "enrich" or ev.get("agent") == "enrich" or ev.get("op") == "delete" or not ev.get("source") or not ev.get("chunks"):
             continue
         rels = edges_for(ev)
-        if not rels:
-            continue
+        if rels:
+            yield ev, rels
+
+
+def process_batch(events: list[dict]) -> None:
+    if any(ev.get("entities") for ev in events):
+        target(force=True)       # новые сущности — новые матчеры
+    plans = _plan_batch(events)
+    if _ISOLATED:
+        # Сбой чтения даже последнего события не должен выпустить часть батча.
+        recent_before = _recent.copy()
+        try:
+            plans = list(plans)
+        except Exception:
+            _recent.clear()
+            _recent.update(recent_before)
+            raise
+
+    errors = []
+    published = 0
+    for ev, rels in plans:
         body = {"v": 1, "correlation_id": uuid.uuid4().hex, "batch_id": ev.get("batch_id"),
                 "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "op": "upsert",
                 "origin": "enrich", "agent": "enrich", "relations": rels}   # agent → created_by (WRK-4)

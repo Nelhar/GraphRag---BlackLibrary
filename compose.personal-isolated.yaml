@@ -1,0 +1,352 @@
+# Standalone I22 candidate; never merge with the standard stack.
+# Start roles in stages, with separate approval for schema, ACL and fence setup.
+name: blacklibrary-i22
+
+x-python: &python
+  pull_policy: never
+  working_dir: /app
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-ro-bind: &ro-bind
+  type: bind
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-pki-bind: &pki-bind
+  <<: *ro-bind
+  target: /run/bl-kafka
+
+x-pack-bind: &pack-bind
+  <<: *ro-bind
+  source: ./packs/solution-architecture.yaml
+  target: /packs/solution-architecture.yaml
+
+x-public-key-bind: &public-key-bind
+  <<: *ro-bind
+  source: "${I22_DELETE_PUBLIC_KEY_FILE:?set isolated deletion public key file}"
+  target: /run/bl-delete/public.pem
+
+x-fence-volume: &fence-volume
+  type: volume
+  source: deletion-fence
+  target: /fence
+  volume:
+    nocopy: true
+
+x-ipc-volume: &ipc-volume
+  type: volume
+  volume:
+    nocopy: true
+
+x-model-env: &model-env
+  OLLAMA_URL: http://ollama:11434
+  EMBED_MODEL: bge-m3
+  EMBED_DIM: '1024'
+  EMBED_MODEL_DIGEST: "${I22_EMBED_MODEL_DIGEST:?set isolated model digest}"
+
+services:
+  kafka:
+    image: confluentinc/cp-kafka:7.7.1
+    pull_policy: never
+    networks: [bus]
+    environment:
+      KAFKA_HEAP_OPTS: '-Xms256m -Xmx768m'
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        config=/etc/bl/server.properties
+        if [[ ! -f /var/lib/kafka/data/meta.properties ]]; then
+          contents=$$(ls -A /var/lib/kafka/data && printf .) || exit 1
+          test "$$contents" = . || exit 1
+          cluster_id=$$(kafka-storage random-uuid)
+          kafka-storage format -t "$$cluster_id" -c "$$config"
+        fi
+        exec kafka-server-start "$$config"
+    volumes:
+      - {type: volume, source: broker-data, target: /var/lib/kafka/data, read_only: false}
+      - <<: *ro-bind
+        source: ./kafka/server.properties
+        target: /etc/bl/server.properties
+      - <<: *pki-bind
+        source: "${I22_PKI_DIR:?set isolated PKI directory}/broker"
+
+  neo4j:
+    image: neo4j:5.26-community
+    pull_policy: never
+    networks: [graph]
+    environment:
+      NEO4J_AUTH: "neo4j/${I22_NEO4J_PASSWORD:?set isolated Neo4j credential}"
+      NEO4J_PLUGINS: '[]'
+      NEO4J_server_memory_heap_initial__size: '512m'
+      NEO4J_server_memory_heap_max__size: '1G'
+      NEO4J_server_memory_pagecache_size: '512m'
+    volumes:
+      - {type: volume, source: graph-data, target: /data, read_only: false}
+      - {type: volume, source: graph-logs, target: /logs, read_only: false}
+      - <<: *ro-bind
+        source: "${I22_APOC_FILE:?set local APOC jar path}"
+        target: /plugins/apoc.jar
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.3
+    pull_policy: never
+    networks: [chunks]
+    environment:
+      CLICKHOUSE_SKIP_USER_SETUP: '1'
+      I22_CH_READER_SHA256: "${I22_CH_READER_SHA256:?set isolated ClickHouse reader hash}"
+      I22_CH_WRITER_SHA256: "${I22_CH_WRITER_SHA256:?set isolated ClickHouse writer hash}"
+    ulimits:
+      nofile: {soft: 262144, hard: 262144}
+    volumes:
+      - {type: volume, source: chunk-data, target: /var/lib/clickhouse, read_only: false}
+      - <<: *ro-bind
+        source: ./deploy/clickhouse-users.xml
+        target: /etc/clickhouse-server/users.d/bl.xml
+
+  ollama:
+    image: ollama/ollama:0.33.3
+    pull_policy: never
+    networks: [embed]
+    environment:
+      OLLAMA_KEEP_ALIVE: '30m'
+      OLLAMA_MAX_LOADED_MODELS: '1'
+    volumes:
+      - {type: volume, source: model-data, target: /root/.ollama, read_only: false}
+
+  mcp:
+    <<: *python
+    image: "${I22_IMAGE_MCP:?set local MCP image}"
+    user: '12001:12001'
+    networks: [bus, embed]
+    entrypoint: [python, /app/server.py]
+    environment:
+      <<: *model-env
+      BL_PERSONAL_ISOLATED: '1'
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      BL_DELETE_FENCE: /fence/authority.db
+      READ_MODE: auto
+      PACKS_DIR: /packs
+      AGENTS_CONFIG: /config/agents.yaml
+      I22_TOKEN_VIEWER: "${I22_TOKEN_VIEWER:?set isolated viewer token}"
+      I22_TOKEN_EDITOR: "${I22_TOKEN_EDITOR:?set isolated editor token}"
+      I22_TOKEN_ADMIN: "${I22_TOKEN_ADMIN:?set isolated admin token}"
+    volumes:
+      - <<: *pki-bind
+        source: "${I22_PKI_DIR:?set isolated PKI directory}/mcp"
+      - *pack-bind
+      - <<: *ro-bind
+        source: ./deploy/agents.yaml
+        target: /config/agents.yaml
+      - {<<: *fence-volume, read_only: true}
+      - {<<: *ipc-volume, source: ipc-read-mcp, target: /run/bl/read-mcp, read_only: true}
+      - {<<: *ipc-volume, source: ipc-state, target: /run/bl/state, read_only: true}
+      - {<<: *ipc-volume, source: ipc-editor, target: /run/bl/editor, read_only: true}
+      - {<<: *ipc-volume, source: ipc-admin, target: /run/bl/admin, read_only: true}
+
+  worker-enrich:
+    <<: *python
+    image: "${I22_IMAGE_ENRICH:?set local enrichment image}"
+    user: '12002:12002'
+    networks: [bus]
+    entrypoint: [python, /app/worker_enrich.py]
+    environment:
+      BL_PERSONAL_ISOLATED: '1'
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      PACKS_DIR: /packs
+      ENRICH_SPEC: /spec/graph_v2.yaml
+    volumes:
+      - <<: *pki-bind
+        source: "${I22_PKI_DIR:?set isolated PKI directory}/enrich"
+      - *pack-bind
+      - <<: *ro-bind
+        source: ./scripts/data/graph_v2.yaml
+        target: /spec/graph_v2.yaml
+      - {<<: *ipc-volume, source: ipc-read-enrich, target: /run/bl/read-enrich, read_only: true}
+
+  bl-read:
+    <<: *python
+    image: "${I22_IMAGE_READER:?set local trusted reader image}"
+    user: '0:0'
+    networks: [graph, chunks]
+    entrypoint: [python, /app/isolated_reader.py]
+    environment:
+      EMBED_DIM: '1024'
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: "${I22_NEO4J_PASSWORD:?set isolated Neo4j credential}"
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: '8123'
+      CLICKHOUSE_DB: graphrag
+      CLICKHOUSE_USER: bl_reader
+      CLICKHOUSE_PASSWORD: "${I22_CH_READER_PASSWORD:?set isolated ClickHouse reader credential}"
+    volumes:
+      - {<<: *ipc-volume, source: ipc-read-mcp, target: /run/bl/read-mcp, read_only: false}
+      - {<<: *ipc-volume, source: ipc-read-enrich, target: /run/bl/read-enrich, read_only: false}
+
+  worker-neo4j:
+    <<: *python
+    image: "${I22_IMAGE_NEO4J:?set local Neo4j worker image}"
+    networks: [bus, embed, graph]
+    entrypoint: [python, /app/worker_neo4j.py]
+    environment:
+      <<: *model-env
+      BL_PERSONAL_ISOLATED: '1'
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      BL_DELETE_FENCE: /fence/authority.db
+      BL_DELETE_PUBLIC_KEY_FILE: /run/bl-delete/public.pem
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: "${I22_NEO4J_PASSWORD:?set isolated Neo4j credential}"
+    volumes:
+      - <<: *pki-bind
+        source: "${I22_PKI_DIR:?set isolated PKI directory}/neo4j"
+      - {<<: *fence-volume, read_only: false}
+      - *public-key-bind
+
+  worker-clickhouse:
+    <<: *python
+    image: "${I22_IMAGE_CLICKHOUSE:?set local ClickHouse worker image}"
+    networks: [bus, embed, chunks]
+    entrypoint: [python, /app/worker_clickhouse.py]
+    environment:
+      <<: *model-env
+      BL_PERSONAL_ISOLATED: '1'
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      BL_DELETE_FENCE: /fence/authority.db
+      BL_DELETE_PUBLIC_KEY_FILE: /run/bl-delete/public.pem
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: '8123'
+      CLICKHOUSE_DB: graphrag
+      CLICKHOUSE_USER: bl_writer
+      CLICKHOUSE_PASSWORD: "${I22_CH_WRITER_PASSWORD:?set isolated ClickHouse writer credential}"
+    volumes:
+      - <<: *pki-bind
+        source: "${I22_PKI_DIR:?set isolated PKI directory}/clickhouse"
+      - {<<: *fence-volume, read_only: false}
+      - *public-key-bind
+
+  bl-approve:
+    <<: *python
+    image: "${I22_IMAGE_APPROVE:?set local approval service image}"
+    user: '0:0'
+    networks: [bus]
+    entrypoint: [python, /app/isolated_approval_service.py]
+    environment:
+      EMBED_DIM: '1024'
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SQLITE_PATH: /data/l1.db
+      BL_DELETE_FENCE: /fence/authority.db
+      BL_DELETE_PRIVATE_KEY_FILE: /run/bl-delete/private.pem
+    volumes:
+      - {type: volume, source: l1-data, target: /data, read_only: false}
+      - <<: *pki-bind
+        source: "${I22_PKI_DIR:?set isolated PKI directory}/approve"
+      - {<<: *fence-volume, read_only: true}
+      - <<: *ro-bind
+        source: "${I22_DELETE_PRIVATE_KEY_FILE:?set isolated deletion private key file}"
+        target: /run/bl-delete/private.pem
+      - {<<: *ipc-volume, source: ipc-state, target: /run/bl/state, read_only: false}
+      - {<<: *ipc-volume, source: ipc-editor, target: /run/bl/editor, read_only: false}
+      - {<<: *ipc-volume, source: ipc-admin, target: /run/bl/admin, read_only: false}
+      - {<<: *ipc-volume, source: ipc-operator, target: /run/bl/operator, read_only: false}
+      - {<<: *ipc-volume, source: ipc-diagnostics, target: /run/bl/diagnostics, read_only: false}
+
+  bl-operator:
+    <<: *python
+    image: "${I22_IMAGE_CLI:?set local isolated CLI image}"
+    profiles: [tools]
+    user: '12003:12003'
+    network_mode: none
+    entrypoint: [python, /app/isolated_cli.py]
+    # No operation or ID by default: supply operator {show,approve,reject} PID.
+    command: [operator]
+    volumes:
+      - {<<: *ipc-volume, source: ipc-operator, target: /run/bl/operator, read_only: true}
+
+  bl-maint-diagnose:
+    <<: *python
+    image: "${I22_IMAGE_CLI:?set local isolated CLI image}"
+    profiles: [tools]
+    user: '12004:12004'
+    network_mode: none
+    entrypoint: [python, /app/isolated_cli.py]
+    command: [diagnostics, summary]
+    volumes:
+      - {<<: *ipc-volume, source: ipc-diagnostics, target: /run/bl/diagnostics, read_only: true}
+
+  bl-inject:
+    <<: *python
+    image: "${I22_IMAGE_INJECT:?set local import image}"
+    profiles: [tools]
+    networks: [bus]
+    entrypoint: [python, /app/scripts/inject.py]
+    command: [--file, /import/events.jsonl, --dry-run]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    volumes:
+      - <<: *pki-bind
+        source: "${I22_PKI_DIR:?set isolated PKI directory}/publisher"
+      - <<: *ro-bind
+        source: "${I22_IMPORT_FILE:?set synthetic JSONL import file}"
+        target: /import/events.jsonl
+
+  kafka-admin:
+    image: confluentinc/cp-kafka:7.7.1
+    pull_policy: never
+    profiles: [tools]
+    networks: [bus]
+    entrypoint: ["/bin/bash", /opt/bl/kafka_acl.sh]
+    volumes:
+      - <<: *pki-bind
+        source: "${I22_PKI_DIR:?set isolated PKI directory}/admin"
+      - <<: *ro-bind
+        source: ./deploy/kafka_acl.sh
+        target: /opt/bl/kafka_acl.sh
+
+  kafka-operator:
+    image: confluentinc/cp-kafka:7.7.1
+    pull_policy: never
+    profiles: [tools]
+    networks: [bus]
+    entrypoint: ["/bin/bash", /opt/bl/create_topics.sh]
+    volumes:
+      - <<: *pki-bind
+        source: "${I22_PKI_DIR:?set isolated PKI directory}/operator"
+      - <<: *ro-bind
+        source: ./deploy/create_topics.sh
+        target: /opt/bl/create_topics.sh
+
+  kafka-monitor:
+    image: confluentinc/cp-kafka:7.7.1
+    pull_policy: never
+    profiles: [tools]
+    networks: [bus]
+    entrypoint: [kafka-consumer-groups]
+    command: [--bootstrap-server, "kafka:29092", --command-config, /run/bl-kafka/client.properties, --list]
+    volumes:
+      - <<: *pki-bind
+        source: "${I22_PKI_DIR:?set isolated PKI directory}/monitor"
+
+networks:
+  bus: {internal: true}
+  graph: {internal: true}
+  chunks: {internal: true}
+  embed: {internal: true}
+
+volumes:
+  broker-data: {}
+  graph-data: {}
+  graph-logs: {}
+  chunk-data: {}
+  model-data: {}
+  l1-data: {}
+  deletion-fence: {}
+  ipc-read-mcp: {}
+  ipc-read-enrich: {}
+  ipc-state: {}
+  ipc-editor: {}
+  ipc-admin: {}
+  ipc-operator: {}
+  ipc-diagnostics: {}

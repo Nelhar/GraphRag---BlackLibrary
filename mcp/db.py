@@ -47,6 +47,17 @@ class DB:
             ).data()
         return {r["id"] for r in rows}
 
+    def preview_node_deletion(self, node_id: str, label: str) -> dict:
+        """Ищет только узел с запрошенной меткой, без других меток."""
+        queries = {
+            "Entity": "MATCH (n:Entity {id: $id}) WHERE labels(n) = ['Entity'] RETURN n.id AS id LIMIT 1",
+            "Claim": "MATCH (n:Claim {id: $id}) WHERE labels(n) = ['Claim'] RETURN n.id AS id LIMIT 1",
+        }
+        query = queries[label]
+        with self.neo4j.session() as s:
+            row = s.run(query, id=node_id).single()
+        return {"found": row is not None, "id": node_id, "label": label}
+
     def existing_chunk_ids(self, ids: list[str]) -> set[str]:
         if not ids:
             return set()
@@ -75,7 +86,9 @@ class DB:
         with self.neo4j.session() as s:
             row = s.run(
                 "MATCH (s:Source {id: $id}) "
+                "WHERE NOT (s:Entity AND s:Claim) "
                 "OPTIONAL MATCH (s)-[:HAS_CHUNK]->(c:Chunk) "
+                "WHERE NOT (c:Entity AND c:Claim) "
                 "OPTIONAL MATCH (s)-[:MENTIONS]->(e:Entity) "
                 "RETURN s.title AS title, count(DISTINCT c) AS chunks, "
                 "collect(DISTINCT e.name) AS mentioned_entities",

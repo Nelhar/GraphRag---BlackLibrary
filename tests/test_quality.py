@@ -52,7 +52,7 @@ def test_neo4j_applies_chunk_quality_event(monkeypatch):
 
     class Driver:
         def session(self):
-            return FakeSession(tx)
+            return FakeSession(tx, ordinary=True)
 
     monkeypatch.setattr(mod, "driver", lambda: Driver())
     monkeypatch.setattr(mod, "embedder", lambda: FakeEmbedder())

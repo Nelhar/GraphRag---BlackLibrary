@@ -1,0 +1,53 @@
+# Подключать после docker-compose.yml и compose.tools.yaml (--profile tools).
+# Overlay не изолирует стенд: задайте отдельный проект, сеть, порты,
+# тестовые хранилища и bind-источники в конфигурации запуска.
+# HOST_FILE — абсолютные пути к двум разным существующим тестовым PEM.
+# Том не инициализируется автоматически; snapshot-helper задаётся отдельно.
+volumes:
+  deletion_fence: {}
+
+services:
+  worker-neo4j: &deletion-projection
+    environment:
+      BL_DELETE_FENCE: /fence/authority.db
+      BL_DELETE_PUBLIC_KEY_FILE: /run/bl-delete/public.pem
+    volumes:
+      - type: volume
+        source: deletion_fence
+        target: /fence
+        read_only: false
+        volume:
+          nocopy: true
+      - type: bind
+        source: "${BL_DELETE_PUBLIC_KEY_HOST_FILE:?set BL_DELETE_PUBLIC_KEY_HOST_FILE}"
+        target: /run/bl-delete/public.pem
+        read_only: true
+        bind:
+          create_host_path: false
+
+  worker-clickhouse: *deletion-projection
+
+  mcp:
+    environment:
+      BL_DELETE_FENCE: /fence/authority.db
+    volumes:
+      - &deletion-fence-readonly
+        type: volume
+        source: deletion_fence
+        target: /fence
+        read_only: true
+        volume:
+          nocopy: true
+
+  bl-approve:
+    environment:
+      BL_DELETE_FENCE: /fence/authority.db
+      BL_DELETE_PRIVATE_KEY_FILE: /run/bl-delete/private.pem
+    volumes:
+      - *deletion-fence-readonly
+      - type: bind
+        source: "${BL_DELETE_PRIVATE_KEY_HOST_FILE:?set BL_DELETE_PRIVATE_KEY_HOST_FILE}"
+        target: /run/bl-delete/private.pem
+        read_only: true
+        bind:
+          create_host_path: false

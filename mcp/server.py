@@ -19,18 +19,15 @@ from starlette.routing import Mount, Route
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
-import dlq_watcher
 from agents import current_agent, load_profiles
-from toolctx import ANNOTATIONS, elicit_approve, filter_tools_list, make_threaded
+from toolctx import ANNOTATIONS as _DEFAULT_ANNOTATIONS
+from toolctx import elicit_approve, filter_tools_list, make_threaded
 from approval import claim_origin, hide_personal, submit
 from auth import BearerAuth
 from chunking import chunk_document, detect_lang
 from common.sections import assign_sections
-from db import DB
 from common.embeddings import Embedder, check_model_digest
 from common.ids import make_id, normalize
-from l1 import L1Store as L1
-from common import read_clickhouse, read_neo4j
 from orchestrator import Orchestrator, merge_fetch, rank_and_trim
 from packs import PackRegistry
 
@@ -43,22 +40,53 @@ SEARCH_MAX_RESULTS = int(os.environ.get("SEARCH_MAX_RESULTS", "8"))
 SEARCH_SNIPPET_CHARS = int(os.environ.get("SEARCH_SNIPPET_CHARS", "200"))
 SEARCH_TOTAL_CHARS = int(os.environ.get("SEARCH_TOTAL_CHARS", "4000"))
 FETCH_MAX_IDS = int(os.environ.get("FETCH_MAX_IDS", "5"))
-KAFKA_BOOTSTRAP = os.environ["KAFKA_BOOTSTRAP_SERVERS"]
+AGENTS_CONFIG = os.environ.get("AGENTS_CONFIG", "/config/agents.yaml")
+_ISOLATED = os.environ.get("BL_PERSONAL_ISOLATED") == "1"
+# При потере ответа повтор записи может создать вторую заявку.
+ANNOTATIONS = {
+    scope: hints.model_copy(update={"idempotentHint": False})
+    if _ISOLATED and scope in ("write", "admin") else hints
+    for scope, hints in _DEFAULT_ANNOTATIONS.items()
+}
+_isolated = None
+if _ISOLATED:
+    # Штатный Dockerfile не включает изолированные адаптеры.
+    from isolated_mcp import IsolatedMCP, validate_profiles
+
+    # Именованные проекции принимают не больше восьми результатов.
+    SEARCH_MAX_RESULTS = min(SEARCH_MAX_RESULTS, 8)
+    PROFILES = load_profiles(AGENTS_CONFIG, os.environ)
+    validate_profiles(PROFILES)
+else:
+    import dlq_watcher
+    from db import DB
+    from l1 import L1Store as L1
+    from common import read_clickhouse, read_neo4j
+
+    KAFKA_BOOTSTRAP = os.environ["KAFKA_BOOTSTRAP_SERVERS"]
 
 check_model_digest(os.environ["OLLAMA_URL"], EMBED_MODEL)  # fail-fast до того, как начнём отвечать
 embedder = Embedder(base_url=os.environ["OLLAMA_URL"], model=EMBED_MODEL, dim=EMBED_DIM)
 pack_registry = PackRegistry(os.environ.get("PACKS_DIR", "/packs"))
-l1 = L1(os.environ.get("SQLITE_PATH", "/data/l1.db"), EMBED_DIM)
-db = DB()
-orch = Orchestrator(
-    bootstrap_servers=KAFKA_BOOTSTRAP,
-    reply_topic="graphrag.reply.v1",
-    query_timeout_ms=int(os.environ.get("QUERY_TIMEOUT_MS", "8000")),
-    direct={"neo4j": lambda ev: read_neo4j.handle_query(db.neo4j, ev),
-            "clickhouse": lambda ev: read_clickhouse.handle_query(db.ch, ev)},
-    read_mode=os.environ.get("READ_MODE", "auto"),
-)
-dlq_watcher.start_thread(bootstrap_servers=KAFKA_BOOTSTRAP, topic="graphrag.dlq.v1", l1=l1)
+if _ISOLATED:
+    _isolated = IsolatedMCP(
+        PROFILES, bootstrap_servers=os.environ.get("KAFKA_BOOTSTRAP_SERVERS"),
+        query_timeout_ms=int(os.environ.get("QUERY_TIMEOUT_MS", "8000")),
+        read_mode=os.environ.get("READ_MODE", "auto"),
+    )
+    db, orch = _isolated.reads, _isolated.orch  # db — только клиент именованных чтений.
+else:
+    l1 = L1(os.environ.get("SQLITE_PATH", "/data/l1.db"), EMBED_DIM)
+    db = DB()
+    orch = Orchestrator(
+        bootstrap_servers=KAFKA_BOOTSTRAP,
+        reply_topic="graphrag.reply.v1",
+        query_timeout_ms=int(os.environ.get("QUERY_TIMEOUT_MS", "8000")),
+        direct={"neo4j": lambda ev: read_neo4j.handle_query(db.neo4j, ev),
+                "clickhouse": lambda ev: read_clickhouse.handle_query(db.ch, ev)},
+        read_mode=os.environ.get("READ_MODE", "auto"),
+    )
+    dlq_watcher.start_thread(bootstrap_servers=KAFKA_BOOTSTRAP, topic="graphrag.dlq.v1", l1=l1)
 
 # Защита (аудит A13). Порт слушает только 127.0.0.1, но браузер на этой же
 # машине может достучаться до него через DNS rebinding: чужой сайт резолвит
@@ -72,8 +100,8 @@ mcp = FastMCP("graphrag", transport_security=TransportSecuritySettings(
 ))
 # Профили агентов (CFG-1). Ошибка в файле — исключение и отказ стартовать:
 # сервер с непонятными правами хуже лежащего.
-AGENTS_CONFIG = os.environ.get("AGENTS_CONFIG", "/config/agents.yaml")
-PROFILES = load_profiles(AGENTS_CONFIG, os.environ)
+if not _ISOLATED:
+    PROFILES = load_profiles(AGENTS_CONFIG, os.environ)
 log.info("агенты с токеном: %s", sorted(PROFILES) or "нет")
 
 
@@ -98,6 +126,9 @@ def _publish(key: str, event: dict, ledger: dict | None):
 def _submit(tool: str, key: str, event: dict, preview: str, ledger: dict | None = None) -> dict | None:
     """Запись по профилю агента (MCP-3): approval=client — публикация как
     раньше (None); elicit/queue — человек решает, ответ pending_approval."""
+    # Тела legacy-инструментов используются и отдельно, без запуска модуля.
+    if (isolated := globals().get("_isolated")) is not None:
+        return isolated.submit(current_agent.get(), tool, key, event, ledger)
     return submit(current_agent.get(), tool, key, event, ledger, preview,
                   publish=_publish, enqueue=l1.pending_add,
                   elicit=lambda message: elicit_approve(mcp, message))
@@ -122,7 +153,8 @@ def kb_search(query: str, packs: list[str] | None = None, kinds: list[str] | Non
     qvec = embedder.embed_one(query)
 
     l1_pack = packs[0] if packs else None
-    l1_hits = l1.search(qvec, pack=l1_pack, limit=limit)
+    l1_hits = (_isolated.search_patterns(qvec, l1_pack, limit) if _isolated is not None
+               else l1.search(qvec, pack=l1_pack, limit=limit))
     l1_items = [{
         "id": h["id"], "kind": f"l1_{h['kind']}", "title": h["name"], "score": h["score"],
         "snippet": json.dumps(h["payload"], ensure_ascii=False)[:SEARCH_SNIPPET_CHARS],
@@ -149,8 +181,13 @@ def kb_search(query: str, packs: list[str] | None = None, kinds: list[str] | Non
 @_threaded("read")
 def kb_fetch(ids: list[str]) -> list[dict]:
     """Полный текст по id, максимум 5 за вызов (фаза 2 двухфазного чтения)."""
-    ids = list(ids)[:FETCH_MAX_IDS]
-    result = orch.query(op="fetch", ids=ids)
+    if _isolated is not None:
+        if len(ids) > FETCH_MAX_IDS:
+            raise ValueError(f"fetch: максимум {FETCH_MAX_IDS} идентификаторов")
+        result = _isolated.fetch.query(op="fetch", ids=ids)
+    else:
+        ids = list(ids)[:FETCH_MAX_IDS]
+        result = orch.query(op="fetch", ids=ids)
     return merge_fetch(hide_personal(current_agent.get(), result["items"]), FETCH_MAX_IDS)
 
 
@@ -231,6 +268,15 @@ def kb_ingest_document(
     for r in relations:
         if not r.get("from") or not r.get("to") or not pk.relation(r.get("rel")):
             raise ValueError("связь требует from, to и rel из словаря пака")
+    if globals().get("_isolated") is not None:
+        relations = [{k: r[k] for k in ("from", "rel", "to")} for r in relations]
+        if any(not isinstance(value, str) or not value.strip() for r in relations for value in r.values()):
+            raise ValueError("поля связи должны быть непустыми строками")
+        for e in entities:
+            aliases = e.get("aliases", [])
+            if (not isinstance(aliases, list) or not all(isinstance(a, str) for a in aliases)
+                    or not isinstance(e.get("summary", ""), str)):
+                raise ValueError("сущность требует список строк aliases и строку summary")
     pieces = chunk_document(text)
     if not pieces:
         raise ValueError("после чанкинга получилось 0 чанков — пустой документ?")
@@ -358,44 +404,43 @@ def kb_link(from_id: str, rel: str, to_id: str, pack: str = "solution-architectu
 @mcp.tool(annotations=ANNOTATIONS["admin"])
 @_threaded("admin")
 def kb_forget(source_id: str | None = None, entity_id: str | None = None,
-              claim_id: str | None = None, confirm: bool = False) -> dict:
-    """Удаление источника/сущности/мысли. Без confirm=true только показывает
-    превью того, что попадёт под удаление — дождись явного подтверждения человека."""
-    # confirm=true агента без approval=client не удаляет: решает человек (MCP-3).
-    by_client = current_agent.get().approval == "client"
-    targets = [t for t in (source_id, entity_id, claim_id) if t]
+              claim_id: str | None = None, confirm: bool = False,
+              confirmation: str | None = None) -> dict:
+    """Сначала запроси превью. После подтверждения человека передай confirm=true и
+    полученное confirmation. Результат — заявка оператору, не факт удаления."""
+    from common.delete_authority import generation, preview_id
+    agent = current_agent.get()
+    if agent.scope != 'admin':
+        raise PermissionError('admin required')
+    targets = [(k, v) for k, v in [('source', source_id), ('entity', entity_id), ('claim', claim_id)] if v]
     if len(targets) != 1:
-        raise ValueError("укажи ровно один из: source_id, entity_id, claim_id")
-
+        raise ValueError('укажи ровно один из: source_id, entity_id, claim_id')
+    kind, key = targets[0]
+    epoch = generation()
     if source_id:
-        preview = db.preview_source_deletion(source_id)
-        if not preview["found"]:
-            raise ValueError(f"источник {source_id} не найден")
-        if not confirm:
-            return {"confirm_required": True, "preview": preview}
-        correlation_id, batch_id = _new_ids()
-        event = {"v": 1, "correlation_id": correlation_id, "ts": _now(), "batch_id": batch_id,
-                  "op": "delete", "source": {"source_id": source_id}}
-        if not by_client:
-            return _submit("kb_forget", source_id, event, f"УДАЛЕНИЕ источника {source_id}: {preview}")
-        event["agent"] = current_agent.get().name
-        orch.publish_ingest("graphrag.ingest.v1", key=source_id, event=event)
-        return {"deleted": {"source_id": source_id, **preview}}
-
-    node_id = entity_id or claim_id
-    existing = db.existing_entity_claim_ids([node_id])
-    if node_id not in existing:
-        raise ValueError(f"узел {node_id} не найден")
+        preview = db.preview_source_deletion(key)
+        target = {'source': {'source_id': key}}
+    else:
+        label = 'Entity' if kind == 'entity' else 'Claim'
+        preview = db.preview_node_deletion(key, label)
+        target = {'delete_ids': [key], 'delete_kind': label}
+    if not preview['found'] or epoch != generation():
+        raise ValueError('цель не найдена или изменилась; повторите просмотр')
+    token = preview_id(epoch, agent.name, kind, key, preview)
     if not confirm:
-        return {"confirm_required": True, "preview": {"found": True, "id": node_id}}
-    correlation_id, batch_id = _new_ids()
-    event = {"v": 1, "correlation_id": correlation_id, "ts": _now(), "batch_id": batch_id,
-              "op": "delete", "delete_ids": [node_id]}
-    if not by_client:
-        return _submit("kb_forget", node_id, event, f"УДАЛЕНИЕ узла {node_id}")
-    event["agent"] = current_agent.get().name
-    orch.publish_ingest("graphrag.ingest.v1", key=node_id, event=event)
-    return {"deleted": {"id": node_id}}
+        return {'confirm_required': True, 'preview': preview, 'confirmation': token}
+    if token != confirmation:
+        raise ValueError('требуется актуальное подтверждение удаления')
+    op_id, batch_id = _new_ids()
+    event = {'v': 1, 'op_id': op_id, 'generation': epoch, 'correlation_id': op_id,
+             'ts': _now(), 'batch_id': batch_id, 'op': 'delete', **target}
+    if (isolated := globals().get("_isolated")) is not None:
+        return isolated.submit(agent, 'kb_forget', key, event, None)
+    event['agent'] = agent.name
+    description = f'УДАЛЕНИЕ {kind} {key}: {preview}'
+    pid = l1.pending_add(agent.name, 'kb_forget', key, event, None, description)
+    return {'pending_approval': pid, 'preview': description,
+            'notice': f'Требуется решение оператора: bash scripts/approve.sh approve {pid}'}
 
 
 @mcp.tool(annotations=ANNOTATIONS["read"])
@@ -403,14 +448,15 @@ def kb_forget(source_id: str | None = None, entity_id: str | None = None,
 def kb_ingest_status(batch_id: str) -> dict:
     """Статус партии: done/pending/failed. Индексация асинхронна — вызывай,
     если человек хочет дождаться, а не сразу после kb_ingest_*."""
-    ledger = l1.ledger_get(batch_id)
+    isolated = globals().get("_isolated")
+    ledger = isolated.batch_status(batch_id) if isolated is not None else l1.ledger_get(batch_id)
     if ledger is None:
         raise ValueError(f"неизвестный batch_id: {batch_id}")
     existing_chunks = db.existing_chunk_ids(ledger["chunk_ids"])
     existing_nodes = db.existing_entity_claim_ids(ledger["entity_ids"] + ledger["claim_ids"])
     total = len(ledger["chunk_ids"]) + len(ledger["entity_ids"]) + len(ledger["claim_ids"])
     done = len(existing_chunks) + len(existing_nodes)
-    failed = len(l1.failures_for(batch_id))
+    failed = ledger["failed"] if isolated is not None else len(l1.failures_for(batch_id))
     pending = max(total - done - failed, 0)
     return {"batch_id": batch_id, "done": done, "pending": pending, "failed": failed, "agent": ledger["agent"]}
 

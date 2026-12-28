@@ -16,6 +16,7 @@ import time
 
 from neo4j import GraphDatabase
 
+from common.destructive import is_destructive
 from common.embeddings import Embedder, check_model_digest
 from common.kafka_security import kafka_bootstrap_servers, kafka_tls
 from common.provenance import is_rel_type
@@ -129,11 +130,19 @@ UNWIND $ids AS id
 RETURN collect(DISTINCT n.id) AS ids
 """
 
-_DELETE_NODES = """
+_DELETE_ENTITIES = """
 UNWIND $ids AS id
-CALL { WITH id MATCH (n:Entity {id: id}) RETURN n UNION WITH id MATCH (n:Claim {id: id}) RETURN n }
+MATCH (n:Entity {id: id}) WHERE labels(n) = ['Entity']
 DETACH DELETE n
 """
+
+_DELETE_CLAIMS = """
+UNWIND $ids AS id
+MATCH (n:Claim {id: id}) WHERE labels(n) = ['Claim']
+DETACH DELETE n
+"""
+
+_NODE_DELETE_QUERIES = {"Entity": _DELETE_ENTITIES, "Claim": _DELETE_CLAIMS}
 
 # Удаление конкретного ребра (ошибочная связь, пересчёт системных рёбер).
 _DELETE_RELATIONS = """
@@ -145,9 +154,12 @@ DELETE r
 
 _DELETE_SOURCE = """
 MATCH (s:Source {id: $source_id})
+WHERE NOT (s:Entity AND s:Claim)
 OPTIONAL MATCH (s)-[:MENTIONS]->(cand:Entity)
+WHERE NOT cand:Claim
 WITH s, collect(DISTINCT cand) AS candidates
 OPTIONAL MATCH (s)-[:HAS_CHUNK]->(c:Chunk)
+WHERE NOT (c:Entity AND c:Claim)
 WITH s, candidates, collect(c) AS chunks
 FOREACH (x IN chunks | DETACH DELETE x)
 DETACH DELETE s
@@ -190,7 +202,16 @@ def _collect_upsert(events: list[dict]) -> dict:
         for cl in ev.get("claims") or []:
             seg["claims"].append({**cl, "id": cl["claim_id"], "_ev": _ev_ref(ev), "agent": agent})
         for r in ev.get("relations") or []:
+            if not isinstance(r, dict) or "rel" not in r:
+                raise ValueError("Связь должна быть объектом с полем rel")
+            for key in ("from", "to"):
+                endpoint = r.get(key)
+                if not isinstance(endpoint, str) or not endpoint.strip():
+                    raise ValueError(f"Поле {key} связи должно быть непустой строкой")
             props = r.get("props")
+            # NEXT от worker-enrich передаёт null: APOC получает пустую карту.
+            if props is not None and not isinstance(props, dict):
+                raise ValueError("Свойства связи должны быть объектом или null")
             seg["relations"].append({**r, "_ev": _ev_ref(ev), "props": props,
                                      "create_props": {**(props or {}), "created_by": agent} if agent else props})
         seg["delete_relations"].extend(ev.get("delete_relations") or [])
@@ -203,12 +224,12 @@ def _embed(segments: list[tuple[str, dict]]) -> None:
     entities = [e for op, seg in segments if op == "upsert" for e in seg["entities"]]
     claims = [c for op, seg in segments if op == "upsert" for c in seg["claims"]]
     if entities:
-        for e, v in zip(entities, embedder().embed_batch([_text_for_entity(e) for e in entities])):
+        for e, v in zip(entities, embedder().embed_batch([_text_for_entity(e) for e in entities]), strict=True):
             e["embedding"] = v
             e.setdefault("aliases", [])
             e.setdefault("source_ids", None)
     if claims:
-        for cl, v in zip(claims, embedder().embed_batch([cl["text"] for cl in claims])):
+        for cl, v in zip(claims, embedder().embed_batch([cl["text"] for cl in claims]), strict=True):
             cl["embedding"] = v
             cl.setdefault("confidence", None)
             cl.setdefault("origin", "human")
@@ -271,20 +292,33 @@ def _run_upsert(tx, seg: dict) -> list[dict]:
 
 
 def _run_delete(tx, ev: dict) -> None:
+    if 'delete_ids' in ev or 'delete_kind' in ev:
+        kind = ev.get('delete_kind')
+        query = _NODE_DELETE_QUERIES.get(kind) if isinstance(kind, str) else None
+        if query is None or not ev.get('delete_ids') or 'source' in ev:
+            raise ValueError('invalid node delete kind or target')
+        tx.run(query, ids=ev['delete_ids'])
+        return
     src = ev.get("source") or {}
     if src.get("source_id"):
         tx.run(_DELETE_SOURCE, source_id=src["source_id"])
-    if ev.get("delete_ids"):
-        tx.run(_DELETE_NODES, ids=ev["delete_ids"])
 
 
 def process_batch(events: list[dict]) -> None:
+    prepare_batch(events)()
+
+
+def prepare_batch(events: list[dict]):
     # Сегменты применяются строго по порядку событий в одной транзакции:
     # delete, пришедший после upsert того же источника, не должен стереть
     # upsert, пришедший после него (аудит A1).
     segments = [(op, _collect_upsert(evs) if op == "upsert" else evs[0]) for op, evs in segment_ops(events)]
     _embed(segments)
+    destructive = any(is_destructive(ev) for ev in events)
+    return lambda: _write_segments(segments, destructive)
 
+
+def _write_segments(segments, destructive):
     def tx_fn(tx):
         # execute_write может повторить функцию — копим заново на каждой попытке.
         missing = []
@@ -296,7 +330,13 @@ def process_batch(events: list[dict]) -> None:
         return missing
 
     with driver().session() as session:
-        missing = session.execute_write(tx_fn)
+        if destructive:
+            # Потеря ответа на commit не разрешает повторить удаление.
+            with session.begin_transaction() as tx:
+                missing = tx_fn(tx)
+                tx.commit()
+        else:
+            missing = session.execute_write(tx_fn)
     if missing:
         # После коммита: остальное событие уже записано, в DLQ — только потерянное.
         report_missing_endpoints(missing)
@@ -324,7 +364,10 @@ def report_missing_endpoints(missing: list[dict]) -> None:
         by_batch.setdefault((m.get("batch_id"), m.get("correlation_id"), m.get("kind", "missing_endpoints")),
                             []).append({k: m[k] for k in ("from", "rel", "to", "absent") if k in m})
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    errors = []
+    if not by_batch:
+        return
+    producer = _dlq_producer()
+    receipts = []
     for (batch_id, correlation_id, kind), rels in by_batch.items():
         payload = {
             "v": 1, "batch_id": batch_id, "correlation_id": correlation_id, "op": "upsert",
@@ -333,10 +376,18 @@ def report_missing_endpoints(missing: list[dict]) -> None:
                         "last_error": f"{len(rels)} {_FAILURE_TEXT[kind]}",
                         "failed_at": now},
         }
-        _dlq_producer().produce("graphrag.dlq.v1", callback=lambda err, msg: err and errors.append(err), key=(correlation_id or batch_id or "").encode(),
-                                value=json.dumps(payload, ensure_ascii=False).encode())
-        log.warning("%s batch_id=%s n=%d", kind, batch_id, len(rels))
-    if _dlq_producer().flush(10) or errors:
+        # У разных групп может совпадать ключ Kafka. Подтверждение относится
+        # только к своему вызову produce, независимо от порядка ответов.
+        receipt = []
+        receipts.append(receipt)
+        producer.produce(
+            "graphrag.dlq.v1",
+            callback=lambda err, msg, receipt=receipt: receipt.append(err),
+            key=(correlation_id or batch_id or "").encode(),
+            value=json.dumps(payload, ensure_ascii=False).encode(),
+        )
+        log.warning("%s n=%d", kind, len(rels))
+    if producer.flush(10) or any(len(r) != 1 or r[0] is not None for r in receipts):
         raise RuntimeError("Ошибка доставки частичного отказа в DLQ")
 
 
@@ -367,6 +418,7 @@ if __name__ == "__main__":
         topics=["graphrag.ingest.v1"],
         dlq_topic="graphrag.dlq.v1",
         process_batch=process_batch,
+        prepare_batch=prepare_batch,
         batch_size=64,
         batch_timeout_s=5.0,
         max_retries=int(os.environ.get("MAX_RETRIES", "3")),

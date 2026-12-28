@@ -1,0 +1,41 @@
+<clickhouse>
+    <profiles>
+        <bl_reader>
+            <readonly>1</readonly>
+        </bl_reader>
+        <bl_writer>
+            <readonly>0</readonly>
+        </bl_writer>
+    </profiles>
+    <users>
+        <default>
+            <networks replace="replace">
+                <ip>127.0.0.1</ip>
+                <ip>::1</ip>
+            </networks>
+            <access_management>0</access_management>
+        </default>
+        <bl_reader>
+            <password_sha256_hex from_env="I22_CH_READER_SHA256"/>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>bl_reader</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT SELECT ON graphrag.chunks</query>
+            </grants>
+        </bl_reader>
+        <bl_writer>
+            <password_sha256_hex from_env="I22_CH_WRITER_SHA256"/>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>bl_writer</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT SELECT, INSERT, ALTER DELETE ON graphrag.chunks</query>
+            </grants>
+        </bl_writer>
+    </users>
+</clickhouse>

@@ -1,0 +1,4 @@
+confluent-kafka
+cryptography
+httpx
+neo4j

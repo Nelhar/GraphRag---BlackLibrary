@@ -1,0 +1,5 @@
+clickhouse-connect
+confluent-kafka
+cryptography
+httpx
+urllib3

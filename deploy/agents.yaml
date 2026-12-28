@@ -1,0 +1,19 @@
+agents:
+  viewer:
+    token_env: I22_TOKEN_VIEWER
+    scope: read
+    approval: queue
+    trust: low
+    share_personal: false
+  editor:
+    token_env: I22_TOKEN_EDITOR
+    scope: write
+    approval: queue
+    trust: medium
+    share_personal: false
+  admin:
+    token_env: I22_TOKEN_ADMIN
+    scope: admin
+    approval: queue
+    trust: high
+    share_personal: false

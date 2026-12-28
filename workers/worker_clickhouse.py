@@ -9,15 +9,25 @@ import logging
 import os
 import sys
 import threading
+from base64 import b64encode
+from collections.abc import Callable
+from contextlib import closing
+from urllib.parse import urlencode
 
 import clickhouse_connect
 from clickhouse_connect import common as _ch_common
+from clickhouse_connect.driver.binding import bind_query
+from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
+from clickhouse_connect.driver.httputil import check_conn_expiration, check_env_proxy, get_pool_manager
+from urllib3 import Timeout
+from urllib3.exceptions import HTTPError
 
 # Автосессия делает клиента непригодным для нескольких потоков: второй запрос
 # в той же сессии падает с «session is locked» (аудит A14). Сессии нам не
 # нужны (ни временных таблиц, ни SET), выключаем до создания клиента.
 _ch_common.set_setting("autogenerate_session_id", False)
 
+from common.destructive import DELETE_NODE_KINDS, SIGNATURE_FIELD
 from common.embeddings import Embedder, check_model_digest
 from kafka_worker import Worker, segment_ops
 import query_responder
@@ -28,16 +38,47 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("worker.clickhouse")
 
 
-# Клиенты создаются лениво: иначе модуль нельзя импортировать без живого
-# ClickHouse (тесты), а get_client ходит на сервер сразу.
-@functools.cache
-def client():
-    return clickhouse_connect.get_client(
-        host=os.environ["CLICKHOUSE_HOST"],
+def _connection_options():
+    # Те же HTTP-настройки, что и у исходного клиента по умолчанию.
+    return dict(
+        interface="http",
+        host=os.environ["CLICKHOUSE_HOST"] or "localhost",
+        port=8123,
         username=os.environ.get("CLICKHOUSE_USER", "graphrag"),
         password=os.environ["CLICKHOUSE_PASSWORD"],
         database="graphrag",
+        connect_timeout=10,
+        send_receive_timeout=300,
     )
+
+
+# Клиенты создаются лениво: get_client ходит на сервер сразу.
+@functools.cache
+def client():
+    return clickhouse_connect.get_client(**_connection_options())
+
+
+@functools.cache
+def _delete_transport_config():
+    options = _connection_options()
+    scheme, host, port = options["interface"], options["host"], options["port"]
+    pool = get_pool_manager(
+        http_proxy=check_env_proxy(scheme, host, port),
+        timeout=Timeout(connect=options["connect_timeout"], read=options["send_receive_timeout"]),
+    )
+    query = urlencode({"database": options["database"], "wait_end_of_query": 1,
+                       "send_progress_in_http_headers": 0})
+    headers = {}
+    if options["username"]:
+        credentials = f"{options['username']}:{options['password']}".encode()
+        headers["Authorization"] = "Basic " + b64encode(credentials).decode()
+    return pool, f"{scheme}://{host}:{port}/?{query}", headers
+
+
+def _delete_transport():
+    pool, url, headers = _delete_transport_config()
+    check_conn_expiration(pool)
+    return pool, url, headers
 
 
 @functools.cache
@@ -67,6 +108,23 @@ def embed_input(row: dict) -> str:
 # соседних сегментах не гарантирован по порядку видимости.
 _DELETE_SQL = ("ALTER TABLE graphrag.chunks DELETE WHERE source_id = {source_id:String} "
                "SETTINGS mutations_sync = 2")
+
+
+def _delete_source(source_id: str) -> None:
+    # В clickhouse-connect 0.15.1 command() повторяет reset независимо от
+    # query_retries. Минуем этот цикл только для ALTER DELETE. Параметр запроса
+    # передаём в multipart-теле, чтобы он не попал в URL и журналы транспорта.
+    sql, params = bind_query(_DELETE_SQL, {"source_id": source_id})
+    try:
+        pool, url, headers = _delete_transport()
+        with closing(pool.request("POST", url, fields={"query": sql, **params}, headers=headers,
+                                  retries=False, redirect=False, preload_content=True)) as response:
+            # У ALTER DELETE нет результирующих строк. Даже при HTTP 200
+            # непустое тело может быть ошибкой, пришедшей после заголовков.
+            if response.status != 200 or "X-ClickHouse-Exception-Code" in response.headers or response.data:
+                raise DatabaseError(f"ClickHouse source deletion not confirmed (HTTP {response.status})")
+    except (HTTPError, OSError):
+        raise OperationalError("ClickHouse source deletion not confirmed (HTTP transport error)") from None
 
 
 def _rows(events: list[dict]) -> list[dict]:
@@ -100,25 +158,66 @@ def _rows(events: list[dict]) -> list[dict]:
     return rows
 
 
-def process_batch(events: list[dict]) -> None:
-    segments = [(op, evs, _rows(evs) if op == "upsert" else None) for op, evs in segment_ops(events)]
+def _delete_target(event: dict) -> str | None:
+    """Вернуть source_id или None для валидной цели, существующей только в графе."""
+    def identifier(value: object) -> bool:
+        return isinstance(value, str) and bool(value.strip())
+
+    # Те же формы целей, что в permit_for, включая прямые вызовы без Kafka.
+    fields = event.keys() - {"op", "op_id", "generation", "v", "ts", "batch_id",
+                             "correlation_id", "agent", SIGNATURE_FIELD}
+    op = event.get("op", "upsert")
+    if op == "delete" and fields == {"source"}:
+        source = event["source"]
+        if isinstance(source, dict) and set(source) == {"source_id"} and identifier(source["source_id"]):
+            return source["source_id"]
+    elif op == "delete" and fields == {"delete_kind", "delete_ids"}:
+        ids = event["delete_ids"]
+        if (event["delete_kind"] in DELETE_NODE_KINDS and isinstance(ids, list) and ids
+                and all(map(identifier, ids)) and len(ids) == len(set(ids))):
+            return None
+    elif op == "upsert" and fields == {"delete_relations"}:
+        relations = event["delete_relations"]
+        if isinstance(relations, list) and relations and all(
+            isinstance(rel, dict) and set(rel) == {"from", "rel", "to"}
+            and all(map(identifier, rel.values())) for rel in relations
+        ):
+            return None
+    raise ValueError("неопределённая или смешанная цель удаления ClickHouse")
+
+
+def process_batch(events: list[dict]) -> str | None:
+    return prepare_batch(events)()
+
+
+def prepare_batch(events: list[dict]) -> Callable[[], str | None]:
+    segments = [(op, _rows(evs) if op == "upsert" else _delete_target(evs[0]))
+                for op, evs in segment_ops(events, split_destructive=True)]
 
     # Эмбеддинги — одним вызовом на весь батч, вставка — по сегментам.
-    all_rows = [r for op, _, rows in segments if op == "upsert" for r in rows]
+    all_rows = [r for op, rows in segments if op == "upsert" for r in rows]
     if all_rows:
-        for r, v in zip(all_rows, embedder().embed_batch([embed_input(r) for r in all_rows])):
+        for r, v in zip(all_rows, embedder().embed_batch([embed_input(r) for r in all_rows]), strict=True):
             r["embedding"] = v
+    return lambda: _write_segments(segments)
 
-    for op, evs, rows in segments:
+
+def _write_segments(segments) -> str | None:
+    outcome = None
+    for op, value in segments:
         if op == "upsert":
+            rows = value
             if rows:
                 client().insert("chunks", [[r[col] for col in _COLUMNS] for r in rows], column_names=_COLUMNS)
                 log.info("inserted %d chunks", len(rows))
-            continue
-        src = evs[0].get("source") or {}
-        if src.get("source_id"):
-            client().command(_DELETE_SQL, parameters={"source_id": src["source_id"]})
-            log.info("deleted chunks for source_id=%s", src["source_id"])
+        elif value is None:
+            outcome = "not_applicable"
+        else:
+            _delete_source(value)
+            log.info("deleted chunks for source")
+            outcome = "applied"
+    # Квитанция относится к одной команде, а не к смешанному батчу.
+    return outcome if len(segments) == 1 else None
 
 
 def handle_query(ev: dict) -> list[dict]:
@@ -150,6 +249,7 @@ if __name__ == "__main__":
         topics=["graphrag.ingest.v1"],
         dlq_topic="graphrag.dlq.v1",
         process_batch=process_batch,
+        prepare_batch=prepare_batch,
         batch_size=int(os.environ.get("BATCH_SIZE", "64")),
         batch_timeout_s=5.0,
         max_retries=int(os.environ.get("MAX_RETRIES", "3")),

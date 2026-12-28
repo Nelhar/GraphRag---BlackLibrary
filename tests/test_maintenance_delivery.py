@@ -100,6 +100,10 @@ def test_clickhouse_writes_require_all_kafka_acks(monkeypatch, tmp_path, script,
             monkeypatch.setattr(confluent_kafka, "Producer", Producer)
             run_quality(monkeypatch, ch)
         else:
+            # Retain the historical ACK-order check below the new, unconditional
+            # repack interlock. test_deletion_tools exercises the actual refusal.
+            from scripts import enrich_graph
+            monkeypatch.setattr(enrich_graph, '_check_repack_authority', lambda moves: None)
             run_enrich(monkeypatch, tmp_path, ch, Producer)
     except SystemExit as exc:
         exit_code = exc.code

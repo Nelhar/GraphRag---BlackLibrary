@@ -12,9 +12,11 @@ from test_approval_delivery import AGENT, CLAIM, EVENT, KEY, LEDGER, WAIT, enque
 
 ROOT = DRIVER.parents[2]
 V1 = "df5142b"
-REVISIONS = ("e9102c2", "e2d9448", V1)
+V2 = "eb2f525"
+REVISIONS = ("e9102c2", "e2d9448", V1, V2)
 WORKTREE = "worktree"
-CLI_PROTOCOLS = {"e2d9448": "approval 0.2.1", V1: "approval-cli-v1", WORKTREE: "approval-cli-v2"}
+CLI_PROTOCOLS = {"e2d9448": "approval 0.2.1", V1: "approval-cli-v1",
+                 V2: "approval-cli-v2", WORKTREE: "approval-cli-v3"}
 PAIRS = [(revision, WORKTREE) for revision in REVISIONS] + [(WORKTREE, revision) for revision in REVISIONS]
 DIAGNOSTICS = ("list", "show", "count", "count-stale")
 COMMANDS = ("approve", "reject", *DIAGNOSTICS)
@@ -41,6 +43,9 @@ def historical(tmp_path_factory):
             file = root / source
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(git("cat-file", "blob", f"{revision}:{source}"))
+        if revision == V2:
+            helper = "common/kafka_security.py"
+            (root / helper).write_bytes(git("cat-file", "blob", f"{revision}:{helper}"))
         snapshots[revision] = root
     return snapshots
 
@@ -233,7 +238,7 @@ def test_t13_version_mixed_diagnostic_does_not_migrate_legacy_schema(
 
 @pytest.mark.parametrize("cli_version,base_revision", [
     *((cli, base) for cli in (*REVISIONS, WORKTREE) for base in REVISIONS),
-    (V1, WORKTREE), (WORKTREE, WORKTREE),
+    (V1, WORKTREE), (V2, WORKTREE), (WORKTREE, WORKTREE),
 ])
 @pytest.mark.parametrize("updated", UPDATABLE, ids=lambda name: f"only-{name}")
 @pytest.mark.parametrize("command,queue", [*((cmd, modern_queue) for cmd in COMMANDS),
@@ -250,9 +255,9 @@ def test_t13_version_partial_update_refuses_before_sqlite(
     ("callback-error", "unknown", ["sent", "error"]),
     ("no-callback", "unknown", ["sent"]),
 ])
-@pytest.mark.parametrize("version", (V1, WORKTREE))
+@pytest.mark.parametrize("version", (V1, V2, WORKTREE))
 def test_t13_version_matching_pair_accepts_v1_queue(tmp_path, historical, version, mode, state, transport):
-    root = ROOT if version == WORKTREE else historical[V1]
+    root = ROOT if version == WORKTREE else historical[version]
     cli = VersionCli(tmp_path, root, root, cli_version=version)
     writer = VersionCli(tmp_path, historical[V1], historical[V1], cli_version=V1)
     seeded = writer.run(json.dumps([AGENT, CLAIM, KEY, EVENT, LEDGER, "preview"]),

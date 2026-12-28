@@ -1,0 +1,10 @@
+anyio
+confluent-kafka
+cryptography
+httpx
+mcp
+pydantic
+PyYAML
+starlette
+tiktoken
+uvicorn

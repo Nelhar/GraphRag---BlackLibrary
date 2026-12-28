@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from neo4j.exceptions import ServiceUnavailable
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKERS = ROOT / "workers"
@@ -47,9 +48,14 @@ class FakeCH:
     def insert(self, table, data, column_names):
         self.calls.append(("insert", [row[column_names.index("source_id")] for row in data]))
 
-    def command(self, sql, parameters):
-        assert "mutations_sync = 2" in sql
-        self.calls.append(("delete", parameters["source_id"]))
+    def request(self, method, url, *, fields, headers, retries, redirect, preload_content):
+        from urllib3.response import HTTPResponse
+
+        assert method == "POST" and retries is False and redirect is False and preload_content
+        assert "source_id = {source_id:String}" in fields["query"]
+        assert "mutations_sync = 2" in fields["query"]
+        self.calls.append(("delete", fields["param_source_id"]))
+        return HTTPResponse(status=200)
 
 
 @pytest.fixture
@@ -57,6 +63,7 @@ def ch(monkeypatch):
     mod = _load_worker("worker_clickhouse")
     fake = FakeCH()
     monkeypatch.setattr(mod, "client", lambda: fake)
+    monkeypatch.setattr(mod, "_delete_transport", lambda: (fake, "http://clickhouse.invalid/", {}))
     monkeypatch.setattr(mod, "embedder", lambda: FakeEmbedder())
     return mod, fake
 
@@ -84,14 +91,7 @@ def test_ch_consecutive_upserts_merged(ch):
 class FakeTx:
     def __init__(self, names):
         self.names, self.log = names, []
-
-    def run(self, query, **kw):
-        self.log.append(self.names.get(query, "?"))
-
-
-class FakeSession:
-    def __init__(self, tx):
-        self.tx = tx
+        self.fail_at = None
 
     def __enter__(self):
         return self
@@ -99,8 +99,37 @@ class FakeSession:
     def __exit__(self, *a):
         return False
 
+    def _record(self, step):
+        self.log.append(step)
+        if step == self.fail_at:
+            raise ServiceUnavailable(f"Сбой Neo4j: {step}")
+
+    def run(self, query, **kw):
+        self._record(self.names.get(query, "?"))
+
+    def commit(self):
+        self._record("commit")
+
+
+class FakeSession:
+    def __init__(self, tx, *, ordinary=False):
+        self.tx = tx
+        self.ordinary = ordinary
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def begin_transaction(self):
+        self.tx.log.append("begin")
+        return self.tx
+
     def execute_write(self, fn):
-        fn(self.tx)
+        if self.ordinary:
+            return fn(self.tx)
+        pytest.fail("Батч с удалением не должен использовать execute_write с автоповтором")
 
 
 @pytest.fixture
@@ -124,19 +153,39 @@ UPSERT_Q = ["_UPSERT_SOURCES", "_UPSERT_CHUNKS", "_UPSERT_ENTITIES"]
 def test_neo_reingest_upsert_delete_upsert(neo):
     mod, tx = neo
     mod.process_batch([upsert("A", "old"), delete("A"), upsert("A", "new")])
-    assert tx.log == UPSERT_Q + ["_DELETE_SOURCE"] + UPSERT_Q
+    assert tx.log == ["begin"] + UPSERT_Q + ["_DELETE_SOURCE"] + UPSERT_Q + ["commit"]
 
 
 def test_neo_delete_then_upsert(neo):
     mod, tx = neo
     mod.process_batch([delete("A"), upsert("A")])
-    assert tx.log == ["_DELETE_SOURCE"] + UPSERT_Q
+    assert tx.log == ["begin", "_DELETE_SOURCE"] + UPSERT_Q + ["commit"]
 
 
 def test_neo_consecutive_upserts_merged(neo):
     mod, tx = neo
     mod.process_batch([upsert("A"), upsert("B"), delete("B")])
-    assert tx.log == UPSERT_Q + ["_DELETE_SOURCE"]
+    assert tx.log == ["begin"] + UPSERT_Q + ["_DELETE_SOURCE", "commit"]
+
+
+def test_neo_delete_failure_stops_batch_without_commit_or_retry(neo):
+    mod, tx = neo
+    tx.fail_at = "_DELETE_SOURCE"
+
+    with pytest.raises(ServiceUnavailable, match="Сбой Neo4j: _DELETE_SOURCE"):
+        mod.process_batch([upsert("A", "old"), delete("A"), upsert("A", "new")])
+
+    assert tx.log == ["begin"] + UPSERT_Q + ["_DELETE_SOURCE"]
+
+
+def test_neo_commit_failure_propagates_without_retry(neo):
+    mod, tx = neo
+    tx.fail_at = "commit"
+
+    with pytest.raises(ServiceUnavailable, match="Сбой Neo4j: commit"):
+        mod.process_batch([upsert("A", "old"), delete("A"), upsert("A", "new")])
+
+    assert tx.log == ["begin"] + UPSERT_Q + ["_DELETE_SOURCE"] + UPSERT_Q + ["commit"]
 
 
 def test_segment_ops_shape():

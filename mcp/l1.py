@@ -4,10 +4,12 @@
 статусов через Kafka ради данных, которые MCP и так знает на момент публикации.
 """
 import json
+import math
 import os
 import sqlite3
 import threading
 from contextlib import closing, contextmanager
+from decimal import Decimal, DecimalException
 from pathlib import Path
 
 import sqlite_vec
@@ -74,7 +76,15 @@ CREATE TABLE IF NOT EXISTS approval_jobs (
 );
 """
 
-APPROVAL_CLI_PROTOCOL = "approval-cli-v2"
+_DLQ_SCHEMA = """
+CREATE TABLE isolated_dlq_positions (
+    topic TEXT NOT NULL, partition INTEGER NOT NULL, offset INTEGER NOT NULL,
+    PRIMARY KEY (topic, partition, offset)
+) WITHOUT ROWID;
+"""
+_VECTOR_SCHEMA = "CREATE VIRTUAL TABLE {}l1_vec USING vec0(entry_id TEXT PRIMARY KEY, embedding float[{}])"
+
+APPROVAL_CLI_PROTOCOL = "approval-cli-v3"
 _PENDING_PROTOCOL = "0.2.1"
 PENDING_TTL_HOURS = 24
 _EXPIRES = f"datetime(created_at, '+{PENDING_TTL_HOURS} hours')"
@@ -85,24 +95,166 @@ class _CommitUnknown(RuntimeError):
     """The connection cannot prove the transaction was rolled back."""
 
 
+def _connect(path, *, uri=False):
+    conn = sqlite3.connect(path, uri=uri, check_same_thread=False)
+    try:
+        conn.enable_load_extension(True)
+        sqlite_vec.load(conn)
+        conn.enable_load_extension(False)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _unique_json_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate JSON field")
+        obj[key] = value
+    return obj
+
+
+def _finite_json_decimal(raw):
+    # Keep the exact decimal value for comparison, but reject values that the
+    # normal event decoder would treat as non-finite.
+    value = Decimal(raw)
+    if not math.isfinite(value):
+        raise ValueError("non-finite JSON number")
+    return value
+
+
+def _approval_event(raw):
+    if type(raw) is not str:
+        raise ValueError("expected stored JSON text")
+    event = json.loads(raw, object_pairs_hook=_unique_json_object,
+                       parse_float=_finite_json_decimal, parse_constant=_finite_json_decimal)
+    if type(event) is not dict:
+        raise ValueError("expected JSON object")
+    return event
+
+
+def _same_json(left, right):
+    if type(left) is not type(right):  # In particular False != 0 here.
+        return False
+    if type(left) is dict:
+        return left.keys() == right.keys() and all(_same_json(left[key], right[key]) for key in left)
+    if type(left) is list:
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 class L1Store:
-    def __init__(self, path: str, dim: int):
+    def __init__(self, path: str, dim: int, *, isolated_existing: bool = False):
         self.dim = dim
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         self._lock = threading.Lock()
-        self._read_uri = Path(path).resolve().as_uri() + "?mode=ro"
-        self._conn = sqlite3.connect(path, check_same_thread=False)
+        file_uri = Path(path).resolve().as_uri()
+        self._read_uri = file_uri + "?mode=ro"
+        if isolated_existing:
+            self._conn = _connect(file_uri + "?mode=rw", uri=True)
+        else:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            self._conn = _connect(path)
         try:
-            self._conn.enable_load_extension(True)
-            sqlite_vec.load(self._conn)
-            self._conn.enable_load_extension(False)
             with self._conn:
-                # executescript would commit an already-open transaction.
-                self._conn.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
-                self._migrate(dim)
+                if isolated_existing:
+                    self._conn.execute("BEGIN")
+                    self._validate_isolated(self._conn, dim)
+                else:
+                    # executescript would commit an already-open transaction.
+                    self._conn.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
+                    self._migrate(dim)
         except BaseException:
             self._conn.close()
             raise
+
+    @classmethod
+    def initialize_isolated(cls, path: Path, dim: int) -> None:
+        """Create a fresh queue while the caller holds its exclusive owner lock."""
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        # A failed initialization leaves the reservation in place, not a queue
+        # the service can use: all DDL and validation are in one transaction.
+        with closing(_connect(path.as_uri() + "?mode=rw", uri=True)) as db, db:
+            db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA + _DLQ_SCHEMA)
+            db.execute(_VECTOR_SCHEMA.format("", dim))
+            cls._validate_isolated(db, dim)
+
+    @staticmethod
+    def _validate_isolated(db, dim):
+        # The caller already holds a transaction on db. Run only the built-in
+        # DDL, in memory, and compare SQLite's stored definitions verbatim.
+        schema = "SELECT type, name, tbl_name, sql FROM main.sqlite_schema"
+        with closing(sqlite3.Connection(":memory:")) as reference:
+            reference.executescript(_SCHEMA + _DLQ_SCHEMA)
+            expected = set(reference.execute(schema))
+        storage = {"l1_vec_chunks", "l1_vec_rowids", "l1_vec_vector_chunks00"}
+        vector_tables = storage | {"l1_vec", "l1_vec_info"}
+        actual = {row for row in db.execute(schema)
+                  if not (row[0] in {"table", "index"} and row[2] in vector_tables)}
+        if actual != expected:
+            raise RuntimeError("Invalid isolated queue schema")
+
+        # Check the vec0 declaration even on an empty cache, without a KNN scan.
+        tables = {row[1]: row[2] for row in db.execute("PRAGMA main.table_list")}
+        vector = db.execute("SELECT sql FROM main.sqlite_schema WHERE name='l1_vec' AND type='table'").fetchone()
+        if tables.get("l1_vec") != "virtual" or vector != (_VECTOR_SCHEMA.format("", dim),):
+            raise RuntimeError("Invalid isolated queue vector schema or dimension")
+        for table in sorted(storage):
+            if tables.get(table) not in {"table", "shadow"}:
+                raise RuntimeError(f"Missing isolated queue vector storage: {table}")
+
+        # prepare_approval copies ledger_json but adds delivery metadata (and,
+        # for deletions, a signature) to the event. An intact unknown is valid
+        # here; only the existing deletion admission logic decides what may run.
+        broken = db.execute("""
+            SELECT 1 FROM main.pending_writes AS p
+            LEFT JOIN main.approval_jobs AS j ON j.pending_id = p.id
+            WHERE p.status NOT IN ('pending', 'approved', 'rejected', 'expired')
+               OR (p.status = 'approved' AND j.pending_id IS NULL)
+            UNION ALL
+            SELECT 1 FROM main.approval_jobs AS j
+            LEFT JOIN main.pending_writes AS p ON p.id = j.pending_id
+            WHERE p.status IS NOT 'approved'
+               OR j.agent IS NOT p.agent OR j.tool IS NOT p.tool OR j.key IS NOT p.key
+               OR j.ledger_json IS NOT p.ledger_json
+               OR CASE
+                   WHEN j.state IN ('queued', 'sending', 'unknown') THEN j.acked_at IS NOT NULL
+                   WHEN j.state IN ('acknowledged', 'conflict')
+                       THEN typeof(j.acked_at) <> 'text' OR trim(j.acked_at) = ''
+                   ELSE 1
+               END
+            LIMIT 1
+        """).fetchone()
+        if broken:
+            raise RuntimeError("Invalid isolated queue approval state")
+        L1Store._validate_isolated_events(db)
+
+    @staticmethod
+    def _validate_isolated_events(db):
+        # Same snapshot as the metadata check; keep only one pair in memory.
+        signature_field = "delete_signature"  # Wire field from common.destructive.
+        try:
+            with closing(db.execute("""
+                SELECT p.event_json, j.event_json, j.agent, j.tool, j.batch_id, j.correlation_id, j.ts
+                FROM main.approval_jobs AS j JOIN main.pending_writes AS p ON p.id = j.pending_id
+            """)) as pairs:
+                for request_raw, job_raw, agent, tool, batch_id, correlation_id, ts in pairs:
+                    request, job = _approval_event(request_raw), _approval_event(job_raw)
+                    if request.get("agent") != agent or signature_field in request:
+                        raise ValueError
+                    # Check only the material added by prepare_approval, not
+                    # the signature's validity or the deletion's admission.
+                    if tool == "kb_forget" and type(job.pop(signature_field, None)) is not str:
+                        raise ValueError
+                    delivery = {"batch_id": batch_id, "correlation_id": correlation_id, "ts": ts}
+                    if any(type(request.get(field)) is not str for field in delivery):
+                        raise ValueError
+                    request.update(delivery)
+                    if not _same_json(request, job):
+                        raise ValueError
+        except (ValueError, RecursionError, DecimalException, sqlite3.Error):
+            raise RuntimeError("Invalid isolated queue approval state") from None
 
     def _migrate(self, dim: int):
         # Миграция журналов, созданных до T1.5: CREATE IF NOT EXISTS колонки не добавляет.
@@ -114,9 +266,7 @@ class L1Store:
             self._conn.execute("ALTER TABLE ingest_batches ADD COLUMN agent TEXT")
         if "approval_protocol" not in {r[1] for r in self._conn.execute("PRAGMA table_info(pending_writes)")}:
             self._conn.execute("ALTER TABLE pending_writes ADD COLUMN approval_protocol TEXT NOT NULL DEFAULT 'legacy'")
-        self._conn.execute(
-            f"CREATE VIRTUAL TABLE IF NOT EXISTS l1_vec USING vec0(entry_id TEXT PRIMARY KEY, embedding float[{dim}])"
-        )
+        self._conn.execute(_VECTOR_SCHEMA.format("IF NOT EXISTS ", dim))
 
     @contextmanager
     def _write(self):
@@ -288,13 +438,12 @@ class L1Store:
     # ---- pending_writes (MCP-3) ----
 
     def pending_add(self, agent: str, tool: str, key: str, event: dict, ledger: dict | None, preview: str) -> int:
-        with self._lock:
-            cur = self._conn.execute(
+        with self._write() as conn:
+            cur = conn.execute(
                 "INSERT INTO pending_writes (agent, tool, key, event_json, ledger_json, preview, approval_protocol) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (agent, tool, key, json.dumps(event, ensure_ascii=False), json.dumps(ledger), preview, _PENDING_PROTOCOL),
             )
-            self._conn.commit()
         return cur.lastrowid
 
     def pending_expire(self) -> int:
@@ -357,6 +506,15 @@ class L1Store:
         ).fetchone()
         return dict(zip(self._JOB_COLS, row)) if row else None
 
+    def _other_forget_jobs(self, conn, pid):
+        # Compare with every other durable decision, not just lower pending IDs:
+        # requests and approvals need not be made in the same order.
+        rows = conn.execute(
+            f"SELECT {', '.join(self._JOB_COLS)} FROM approval_jobs "
+            "WHERE tool = 'kb_forget' AND pending_id != ? ORDER BY pending_id", (pid,)
+        )
+        return [dict(zip(self._JOB_COLS, row)) for row in rows]
+
     def _committed_job(self, pid):
         # Не читать через соединение, на котором потерян ответ на COMMIT.
         try:
@@ -381,6 +539,10 @@ class L1Store:
                     ts = now()
                     event = json.loads(row["event_json"])
                     event.update(correlation_id=correlation_id, batch_id=batch_id, ts=ts)
+                    if row['tool'] == 'kb_forget':
+                        from common.delete_authority import authorize_forget
+                        event = authorize_forget(event, row['key'], row['agent'],
+                                                 other_jobs=self._other_forget_jobs(conn, pid))
                     cur = conn.execute(
                         "INSERT INTO approval_jobs (pending_id, batch_id, correlation_id, ts, key, agent, tool, "
                         "event_json, ledger_json, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued')",
@@ -407,6 +569,12 @@ class L1Store:
 
     def claim_approval(self, pid: int) -> bool:
         with self._write() as conn:
+            job = self._job_row(conn, pid)
+            if job is None or job['state'] != 'queued':
+                return False
+            if job['tool'] == 'kb_forget':
+                from common.delete_authority import check_forget_claim
+                check_forget_claim(job, self._other_forget_jobs(conn, pid))
             cur = conn.execute(
                 "UPDATE approval_jobs SET state = 'sending', updated_at = datetime('now') "
                 "WHERE pending_id = ? AND state = 'queued'", (pid,),

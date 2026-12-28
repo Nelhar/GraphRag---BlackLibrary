@@ -23,7 +23,7 @@ import sys
 import time
 import uuid
 
-APPROVAL_CLI_PROTOCOL = "approval-cli-v2"
+APPROVAL_CLI_PROTOCOL = "approval-cli-v3"
 _PENDING_PROTOCOL = "0.2.1"
 
 

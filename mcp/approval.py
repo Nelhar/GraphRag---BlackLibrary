@@ -9,7 +9,7 @@ import sqlite3
 from agents import Agent
 
 APPROVE_CMD = "bash scripts/approve.sh approve {id}"
-APPROVAL_CLI_PROTOCOL = "approval-cli-v2"
+APPROVAL_CLI_PROTOCOL = "approval-cli-v3"
 
 
 class Rejected(PermissionError):
@@ -86,6 +86,8 @@ def approve_pending_v1(l1, pid: int, publish, new_ids, now) -> dict:
             won = l1.claim_approval(pid)
             if not won:
                 job = l1.approval_job(pid)
+        except ValueError as exc:
+            raise RuntimeError(f"{key}: {exc}") from None
         except (sqlite3.Error, RuntimeError):
             raise RuntimeError(f"{key}: захват не подтверждён; сверить работу") from None
         if won:

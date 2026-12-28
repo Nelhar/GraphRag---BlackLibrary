@@ -1,0 +1,4 @@
+confluent-kafka
+cryptography
+PyYAML
+sqlite-vec

@@ -148,8 +148,7 @@ if latest=$(dlq_offsets) && earliest=$(dlq_offsets --time -2); then
 else
   bad "не удалось прочитать смещения DLQ"
 fi
-unresolved=$(docker compose exec -T mcp python - count < "$SCRIPT_DIR/failures.py" 2>/dev/null | tail -1)
-if [[ "$unresolved" =~ ^[0-9]+$ ]]; then
+if unresolved=$(docker compose exec -T mcp python - count < "$SCRIPT_DIR/failures.py") && [[ "$unresolved" =~ ^[0-9]+$ ]]; then
   if [[ "$unresolved" -eq 0 ]]; then
     ok "неразрешённых отказов нет"
   else
@@ -186,12 +185,7 @@ print(next((x["digest"] for x in json.load(sys.stdin)["models"] if x["name"] in 
         "модель тихо сменилась: верните прежнюю или переиндексируйте (README.md)"
   fi
 fi
-if docker compose logs ollama 2>/dev/null | grep -qi "library=cuda\|inference compute"; then
-  ok "GPU задействован"
-else
-  echo "  [warn] GPU не подтверждён — вероятно CPU. Работать будет, но медленно."
-  echo "         README.md"
-fi
+echo "  [info] GPU не подтверждён: размещение модели проверяют отдельно во время запроса (ollama ps)."
 
 echo "== MCP =="
 if url=$(loopback_url mcp 8765) && health=$(curl -fsS -m 5 "$url/health"); then

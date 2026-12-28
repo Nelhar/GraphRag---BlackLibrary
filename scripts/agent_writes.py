@@ -10,13 +10,11 @@ revert — события удаления через шину (как kb_forget
          агентом, но обновлённое другим, — это решает человек вручную.
          У рёбер нет даты: с --since рёбра только показываются, откатываются
          рёбра без --since (все рёбра агента между неудаляемыми узлами).
---apply — ЗАПИСЬ: только по явному «да» человека.
+revert --apply отключён: для удаления требуется отдельное решение оператора.
 """
 import json
 import logging
 import sys
-import time
-import uuid
 
 logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
 sys.path.insert(0, "/app")
@@ -32,6 +30,8 @@ def _arg(name, default=None):
 args = sys.argv[1:]
 cmd = args[0] if args else ""
 AGENT, SINCE, APPLY = _arg("--agent"), _arg("--since"), "--apply" in args
+if cmd == 'revert' and APPLY:
+    sys.exit('revert is plan-only; destructive operations require operator approval')
 if cmd not in ("list", "revert") or not AGENT:
     sys.exit(__doc__)
 if not (is_agent_name(AGENT) or AGENT.replace("_", "-").islower()):
@@ -93,21 +93,3 @@ plan = {"apply": APPLY, "sources": len(src_ids), "entities_claims": len(node_ids
         "edges_not_reverted_since": len(out["edges"]) if SINCE else 0,
         "skipped_touched_by_others": out["touched_by_others"], "events": events}
 print(json.dumps(plan, ensure_ascii=False, indent=1, default=str))
-if not APPLY or not events:
-    sys.exit(0)
-
-from confluent_kafka import Producer  # noqa: E402
-from common.kafka_security import kafka_bootstrap_servers, kafka_tls  # noqa: E402
-
-p = Producer({"bootstrap.servers": kafka_bootstrap_servers(), "acks": "all",
-              "enable.idempotence": True, **kafka_tls()})
-errors = []
-for ev in events:
-    body = {"v": 1, "correlation_id": uuid.uuid4().hex, "batch_id": uuid.uuid4().hex,
-            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "agent": "script", **ev}
-    key = (ev.get("source") or {}).get("source_id") or f"revert-{AGENT}"
-    p.produce("graphrag.ingest.v1", key=key.encode(), value=json.dumps(body, ensure_ascii=False).encode(),
-              on_delivery=lambda err, _m: err and errors.append(str(err)))
-if p.flush(30) or errors:
-    sys.exit(f"не все события доставлены: {errors or 'таймаут'}")
-print(f"опубликовано событий: {len(events)}")

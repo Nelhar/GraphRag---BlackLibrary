@@ -57,6 +57,8 @@ def check_model_digest(base_url: str, model: str) -> None:
     Расхождение — исключение: сервис уходит в рестарт, verify.sh это покажет."""
     expected = os.environ.get("EMBED_MODEL_DIGEST", "").strip()
     if not expected:
+        if os.environ.get("BL_PERSONAL_ISOLATED") == "1":
+            raise RuntimeError("EMBED_MODEL_DIGEST обязателен при BL_PERSONAL_ISOLATED=1")
         logging.getLogger("embeddings").warning(
             "EMBED_MODEL_DIGEST не задан — digest модели %s не проверяется", model)
         return

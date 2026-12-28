@@ -15,6 +15,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from typing import Callable
 
 from confluent_kafka import Consumer, Producer
@@ -59,6 +60,13 @@ def run(
     default_reply_topic: str,
     handle: Callable[[dict], list[dict]],
 ):
+    isolated = os.environ.get("BL_PERSONAL_ISOLATED") == "1"
+    decode = json.loads
+    if isolated:
+        from common.isolated_query import decode_request, validate_reply_topic
+
+        validate_reply_topic(default_reply_topic)
+        decode = partial(decode_request, backend=backend, dimension=int(os.environ.get("EMBED_DIM", "1024")))
     bootstrap_servers = kafka_bootstrap_servers(bootstrap_servers)
     consumer = Consumer({
         "bootstrap.servers": bootstrap_servers,
@@ -83,24 +91,40 @@ def run(
                 log.info("query expired backend=%s correlation_id=%s", backend, correlation_id)
                 return
             t0 = time.monotonic()
+            payload = None
             try:
                 items = handle(ev)
                 reply = {
                     "v": 1, "correlation_id": correlation_id, "ts": _now(),
                     "backend": backend, "status": "ok", "items": items,
                 }
+                if isolated:
+                    if type(items) is not list:
+                        raise ValueError("Invalid query result")
+                    payload = json.dumps(reply, ensure_ascii=False, allow_nan=False).encode()
             except Exception as exc:  # noqa: BLE001 — ветка обязана ответить хоть чем-то, не молчать
-                log.exception("query failed backend=%s correlation_id=%s", backend, correlation_id)
+                if isolated:
+                    log.warning("query failed backend=%s correlation_id=%s", backend, correlation_id)
+                    error = "unavailable"
+                else:
+                    log.exception("query failed backend=%s correlation_id=%s", backend, correlation_id)
+                    error = str(exc)[:300]
                 reply = {
                     "v": 1, "correlation_id": correlation_id, "ts": _now(),
-                    "backend": backend, "status": "error", "error": str(exc)[:300], "items": [],
+                    "backend": backend, "status": "error", "error": error, "items": [],
                 }
-            producer.produce(
-                default_reply_topic,  # The requester cannot redirect replies to the worker's DLQ.
-                key=correlation_id.encode(),
-                value=json.dumps(reply, ensure_ascii=False).encode(),
-            )
-            producer.poll(0)
+            try:
+                producer.produce(
+                    default_reply_topic,  # The requester cannot redirect replies to the worker's DLQ.
+                    key=correlation_id.encode(),
+                    value=payload if payload is not None else json.dumps(reply, ensure_ascii=False).encode(),
+                )
+                producer.poll(0)
+            except Exception:
+                if not isolated:
+                    raise
+                log.warning("query reply failed backend=%s correlation_id=%s", backend, correlation_id)
+                return
             log.info(
                 "query answered backend=%s correlation_id=%s status=%s duration_ms=%d",
                 backend, correlation_id, reply["status"], int((time.monotonic() - t0) * 1000),
@@ -114,8 +138,8 @@ def run(
         if msg is None or msg.error():
             continue
         try:
-            ev = json.loads(msg.value())
-        except (ValueError, TypeError):
+            ev = decode(msg.value())
+        except (ValueError, TypeError, RecursionError):
             continue
         if not isinstance(ev, dict) or not isinstance(ev.get("correlation_id"), str):
             continue

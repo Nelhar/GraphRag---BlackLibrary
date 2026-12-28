@@ -33,7 +33,9 @@ class BearerAuth:
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http" and scope["path"].startswith("/mcp"):
-            agent = self._match(dict(scope["headers"]).get(b"authorization", b""))
+            # Не сворачиваем заголовки в dict: дубликаты должны отвергаться.
+            authorization = [value for name, value in scope["headers"] if name.lower() == b"authorization"]
+            agent = self._match(authorization[0]) if len(authorization) == 1 else None
             if agent is None:
                 resp = JSONResponse({"error": "unauthorized"}, status_code=401,
                                     headers={"WWW-Authenticate": "Bearer"})
