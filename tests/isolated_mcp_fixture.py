@@ -19,8 +19,9 @@ from common.deletion_fence import Fence
 from common.isolated_query import decode_request
 from common.read_port_lab import ReadPort
 from isolated_kafka_fixture import TOPICS, _NoWaitEvent, _ReplyBroker, wire
+from offline_sockets import _block_sockets
 from revocation_helpers import _load_mcp_source, _portal_options, _stub
-from test_role_clients import _block_sockets, _Client
+from test_role_clients import _Client
 from test_role_mcp_reads import CHUNK, CLAIM, ENTITY, PACK, VECTOR, _Drivers
 
 PROFILES = {'viewer': 'read', 'editor': 'write', 'admin': 'admin'}

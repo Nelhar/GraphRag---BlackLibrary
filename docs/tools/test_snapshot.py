@@ -22,6 +22,24 @@ class SnapshotTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), digest)
 
+    def test_i22_manifest(self):
+        import hashlib
+
+        result = subprocess.run([sys.executable, "-B", str(TOOL),
+                                 "e5b4eb90fc87591557e9e9fe40c3fd5d2800648c", "--i22-manifest"],
+                                capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        paths = []
+        total = hashlib.sha256()
+        for line in result.stdout.split(b"\n")[:-1]:
+            digest, path = line.split(b"  ", 1)
+            paths.append(path)
+            total.update(path + b"\0" + bytes.fromhex(digest.decode("ascii")))
+        self.assertTrue(result.stdout.endswith(b"\n"))
+        self.assertEqual(len(paths), 189)
+        self.assertEqual(paths, sorted(set(paths)))
+        self.assertEqual(total.hexdigest(), "1d3b8a55d6cf7d7a2a84d2554bcbc882d5c86eeda619a3f714a53f2f77bad7a9")
+
     def test_missing_path_fails_closed(self):
         result = subprocess.run([sys.executable, "-B", str(TOOL), BASE,
                                  "--exclude", "not-in-this-commit"], capture_output=True)

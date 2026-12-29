@@ -3,6 +3,19 @@
 *.py text eol=lf
 Dockerfile* text eol=lf
 *.md text eol=lf
+docs/reviews/BL-022_R1_*.sha256 text eol=lf
 .env.example text eol=lf
 *.yaml text eol=lf
 *.yml text eol=lf
+# Remaining text inputs of the I22 regression on Windows and POSIX.
+/.dockerignore text eol=lf
+/constraints.txt text eol=lf
+deploy/*.xml text eol=lf
+deploy/*.ddl text eol=lf
+deploy/*.cypher text eol=lf
+deploy/requirements*.txt text eol=lf
+kafka/*.properties text eol=lf
+mcp/requirements*.txt text eol=lf
+workers/requirements*.txt text eol=lf
+tests/requirements*.txt text eol=lf
+tests/fixtures/golden_chunk.json text eol=lf

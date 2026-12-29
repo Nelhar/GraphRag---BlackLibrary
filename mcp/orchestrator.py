@@ -22,6 +22,48 @@ _TOPICS_BY_OP = {
     "fetch": ["graphrag.query.neo4j.v1", "graphrag.query.clickhouse.v1"],
     "neighbors": ["graphrag.query.neo4j.v1"],
 }
+_FETCH_REPLY_MAX_DEPTH = 8
+_FETCH_REPLY_FIELDS = frozenset({"correlation_id", "backend", "status", "v", "ts", "items", "error"})
+
+
+def _within_fetch_reply_depth(reply: dict) -> bool:
+    # Конверт — уровень 1; один итератор на контейнер текущего пути.
+    stack = [iter(reply.values())]
+    while stack:
+        for value in stack[-1]:
+            if isinstance(value, dict):
+                children = value.values()
+            elif isinstance(value, list):
+                children = value
+            else:
+                continue  # Скаляр не добавляет глубины.
+            if len(stack) == _FETCH_REPLY_MAX_DEPTH:
+                return False
+            stack.append(iter(children))
+            break
+        else:
+            stack.pop()
+    return True
+
+
+def _valid_fetch_reply_envelope(reply: dict) -> bool:
+    # correlation_id и backend уже сопоставлены с ожидающей ветвью.
+    if not reply.keys() <= _FETCH_REPLY_FIELDS:
+        return False
+    if "v" in reply and (type(reply["v"]) is not int or reply["v"] != 1):
+        return False
+    if "ts" in reply and (not isinstance(reply["ts"], str) or not reply["ts"]):
+        return False
+
+    status, items = reply.get("status"), reply.get("items")
+    if status == "ok":
+        return type(items) is list and "error" not in reply
+    if status == "error":
+        # Допустим голый статус либо полная форма ответа воркера.
+        if "items" not in reply:
+            return "error" not in reply
+        return type(items) is list and not items and isinstance(reply.get("error"), str)
+    return False
 
 
 def _now() -> str:
@@ -136,15 +178,14 @@ class Orchestrator:
                 deadline = slot.get("deadline")
                 if deadline is not None:
                     # Строгость определяется запросом, а не моментом старта потока.
+                    if not _valid_fetch_reply_envelope(reply) or not _within_fetch_reply_depth(reply):
+                        continue  # Не занимаем место ответа повреждённым кадром.
                     from common.hybrid_read_lab import _unique_object
 
                     try:
                         reply = json.loads(raw, object_pairs_hook=_unique_object)
-                    except (ValueError, RecursionError):
+                    except (ValueError, TypeError, RecursionError):
                         continue  # Не засчитываем кадр; ветвь ещё может прислать ответ.
-                    status = reply.get("status")
-                    if status != "error" and (status != "ok" or type(reply.get("items")) is not list):
-                        continue  # Не занимаем место ответа повреждённым кадром.
                     if time.monotonic() >= deadline:
                         continue
                 slot["replies"].append(reply)
@@ -266,7 +307,7 @@ class Orchestrator:
         degraded = sorted(expected_backends - answered)
         for r in replies:
             if r.get("status") == "error":
-                if self._isolated_reads:
+                if self._isolated_reads or strict_fetch:
                     log.warning("branch error backend=%s correlation_id=%s", r["backend"], correlation_id)
                 else:
                     log.warning("branch error backend=%s correlation_id=%s error=%s",

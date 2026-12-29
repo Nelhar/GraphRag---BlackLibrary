@@ -1,7 +1,6 @@
 """Offline H22-03 harness: only the broker and external dependencies are stubs."""
 
 import json
-import socket
 import sys
 import threading
 from collections import Counter, deque
@@ -16,6 +15,7 @@ from common.hybrid_read_lab import ReaderProcess
 from common.revocation_lab import create, revoke
 from hybrid_reader_fixture import FAILURE_DETAIL
 from hybrid_routes_lab import HybridFetch, branch
+from offline_sockets import _block_sockets
 from revocation_helpers import LabClient, _load_mcp_source, _portal_options, _result, _stub
 from revocation_lab import guard
 from test_role_mcp_reads import CHUNK_FETCH, GRAPH_FETCH, REPLY_TOPIC
@@ -59,7 +59,7 @@ class MemoryBroker:
         try:
             rows = self.dispatch(backend, event, reply_topic=REPLY_TOPIC)
         except (RuntimeError, OSError, ValueError) as exc:
-            reply = dict(status="error", error=str(exc))
+            reply = dict(status="error", error=str(exc), items=[])
         else:
             reply = dict(status="ok", items=rows)
         self.replies.append(dict(correlation_id=cid, backend=backend, **reply))
@@ -216,10 +216,7 @@ class HybridLab:
 
 @pytest.fixture
 def hybrid_lab(tmp_path, monkeypatch):
-    for attr in ("__init__", "bind", "connect", "connect_ex", "sendto"):
-        monkeypatch.setattr(socket.socket, attr, _blocked)
-    for attr in ("socketpair", "create_connection", "getaddrinfo", "gethostbyname", "getnameinfo"):
-        monkeypatch.setattr(socket, attr, _blocked)
+    _block_sockets(monkeypatch)
     for name in ("tiktoken", "neo4j", "clickhouse_connect"):
         monkeypatch.setitem(sys.modules, name, None)
     _stub(monkeypatch, "chunking", chunk_document=_blocked, detect_lang=_blocked)

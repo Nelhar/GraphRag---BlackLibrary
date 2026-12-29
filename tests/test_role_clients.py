@@ -1,7 +1,6 @@
 """Offline profile isolation through the real Bearer/Streamable HTTP app."""
 
 import json
-import socket
 import sqlite3
 import sys
 import threading
@@ -13,6 +12,7 @@ from unittest.mock import Mock
 import pytest
 from starlette.testclient import TestClient
 
+from offline_sockets import _block_sockets
 from revocation_helpers import _load_mcp_source, _portal_options, _stub
 
 
@@ -28,23 +28,6 @@ TARGET = {"claim_id": PERSONAL["id"]}
 
 def _blocked(*_args, **_kwargs):
     raise AssertionError("unexpected I/O in the offline role lab")
-
-
-def _block_sockets(monkeypatch):
-    socket_init = socket.socket.__init__
-
-    def local_wakeup_only(sock, family=-1, type=-1, proto=-1, fileno=None):
-        # On POSIX asyncio uses an anonymous Unix socketpair to wake its loop.
-        # On Windows _portal_options uses IOCP without opening any sockets.
-        if sys.platform != "win32" and family == socket.AF_UNIX and fileno is not None:
-            return socket_init(sock, family, type, proto, fileno)
-        _blocked()
-
-    monkeypatch.setattr(socket.socket, "__init__", local_wakeup_only)
-    for attr in ("bind", "listen", "accept", "connect", "connect_ex", "sendto"):
-        monkeypatch.setattr(socket.socket, attr, _blocked)
-    for attr in ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr", "getnameinfo"):
-        monkeypatch.setattr(socket, attr, _blocked)
 
 
 def _authorization(role):
